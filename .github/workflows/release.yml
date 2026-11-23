@@ -1,6 +1,7 @@
 # Builds the Windows release zip on GitHub's runner from the tagged source, and attaches it to a DRAFT release.
 #   git tag v0.2.0 && git push origin v0.2.0      (the tag must match the version in Cargo.toml)
-# Or run it by hand (Actions > Release > Run workflow): that builds and uploads the zip as a workflow artifact only.
+# Or run it by hand (Actions > Release > Run workflow): that only checks that the build passes (see the log); it keeps
+# no zip and makes no release.
 # The zip is not code-signed. It carries a build provenance attestation: `gh attestation verify <zip> -R insideTheFlux/PetalStat`.
 name: Release
 
@@ -41,17 +42,10 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1
 
       - name: Attest build provenance
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/*.zip
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: petalstat-windows-x64
-          path: |
-            dist/*.zip
-            dist/*.zip.sha256
-          if-no-files-found: error
 
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/v')
