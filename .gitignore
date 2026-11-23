@@ -1,0 +1,10 @@
+/target/
+/reference/
+/data/*
+!/data/lotus/
+!/data/plumeria/
+*.pdb
+snapshots/
+*.zip
+mem.txt
+/dist/

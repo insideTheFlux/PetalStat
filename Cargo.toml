@@ -1,0 +1,58 @@
+[package]
+name = "petalstat"
+version = "0.2.0"
+edition = "2024"
+description = "PetalStat: a live system monitor that draws your CPU as a glowing flower (a Rust port of CPU Bloom by David Carr)"
+license = "MIT"
+publish = false
+
+[lib]
+name = "petalstat"
+path = "src/lib.rs"
+
+[[bin]]
+name = "petalstat"
+path = "src/main.rs"
+
+[features]
+# The default build shows the original's info panel plus the GPU temperature (from the display driver: any PC, no
+# admin rights). The original reads no CPU temperature or fans on Windows.
+#
+# `sensors`: a CPU line with the mean load and the CPU temperature, and a fans line, read from HWiNFO's shared memory
+# while HWiNFO runs with "Shared Memory Support" on. Any CPU, no admin rights. `cargo build --release --features sensors`
+sensors = []
+# `pawnio` (includes `sensors`): PawnIO as a source without HWiNFO, a starting point for your own hardware (what it
+# reads depends on the CPU and motherboard; see src/platform/windows/pawnio.rs and superio.rs). Needs PawnIO
+# installed, its module files in data\pawnio\ and the program run as administrator.
+# `cargo build --release --features pawnio`
+pawnio = ["sensors"]
+
+[dependencies]
+glyphon = "0.12.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+pollster = "1.0.1"
+sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
+thiserror = "2.0.21"
+tray-icon = "0.26.1"
+wgpu = "30.0.1"
+winit = "0.30.13"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Win32_System_SystemInformation", "Win32_System_Performance", "Win32_System_Memory", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_LibraryLoader", "Wdk_Graphics_Direct3D", "Win32_System_Console"] }
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+wildcard_imports = "deny"
+
+[build-dependencies]
+winresource = "0.1.34"

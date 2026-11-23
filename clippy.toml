@@ -1,0 +1,5 @@
+# Tests may unwrap; production code may not (the crate roots deny unwrap, expect and panic).
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+cognitive-complexity-threshold = 25
