@@ -17,7 +17,7 @@ that draws your CPU as a glowing flower. For Windows (Intel, AMD and ARM), Linux
 | **Windows**, Intel or AMD | `petalstat-<version>-windows-x64.zip` | Developed and tested on Windows 11. |
 | **Windows**, ARM | `petalstat-<version>-windows-arm64.zip` | New. The tests pass on an ARM machine, but **nobody has tried its window yet**. |
 | **Linux**, Intel or AMD | `petalstat-<version>-linux-x86_64.tar.gz` | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
-| **macOS** 12 or newer, Apple silicon and Intel | `petalstat-<version>-macos-universal.zip` | New. The tests pass on both kinds of Mac, but **nobody has tried its window yet**. |
+| **macOS** 12 or newer, Apple silicon and Intel | `petalstat-<version>-macos-universal.zip` | New. Runs on an Intel Mac with macOS 12.7.6. On Apple silicon an automatic test has used the window, the menu bar icon and the overlay (macOS 15), but **nobody has tried it there yet**. |
 
 They are on the [releases page](https://github.com/insideTheFlux/PetalStat/releases), all four from version 0.3.0 on, and
 all for 64-bit systems. Each has its checksum beside it (`.sha256`), and
