@@ -1,7 +1,7 @@
 # PetalStat
 
 PetalStat is a Rust port of [CPU Bloom](https://github.com/dgcarr/cpu-bloom) by David Carr: a live system monitor
-that draws your CPU as a glowing flower. For Windows, Linux and macOS (Apple silicon and Intel).
+that draws your CPU as a glowing flower. For Windows (Intel, AMD and ARM), Linux and macOS (Apple silicon and Intel).
 
 | | Bloom | Ridge | Lotus | Plumeria |
 |---|---|---|---|---|
@@ -13,6 +13,7 @@ that draws your CPU as a glowing flower. For Windows, Linux and macOS (Apple sil
 | System | State |
 |---|---|
 | **Windows** | Developed and tested on Windows 11. |
+| **Windows on ARM** | New, and not yet tried on a PC of that kind: the release workflow builds it on an ARM machine and runs the tests there. |
 | **Linux** | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
 | **macOS** 12 or newer | New, and **not yet tried on a real Mac**: it is built for Apple silicon and Intel, and the release workflow runs the tests on both. |
 
@@ -22,8 +23,8 @@ Version 0.2.0 has a zip for Windows only; later [releases](https://github.com/in
 archive for each system. None of them is signed with a developer's certificate, hence the warnings below; build from
 source if you prefer.
 
-- **Windows:** unpack the `windows-x64` zip and start `petalstat.exe`. Windows SmartScreen shows "Run anyway", and Smart
-  App Control may block it.
+- **Windows:** unpack the `windows-x64` zip, or `windows-arm64` for a PC with an ARM processor such as a Snapdragon, and
+  start `petalstat.exe`. Windows SmartScreen shows "Run anyway", and Smart App Control may block it.
 - **Linux** (64-bit Intel or AMD, glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12): unpack the `linux-x86_64`
   archive. `./petalstat` runs from that folder as it is; `./install.sh` puts it in the application menu, for you alone
   and without root (`./install.sh --help` has the rest: for every account, with the sensors build, removing it).
@@ -75,7 +76,7 @@ Builds:
 
 - `cargo build --release` is the standard build above (`petalstat` in the release archives).
 - `cargo build --release --features sensors` adds a CPU line (mean load and CPU temperature) and a fans line. The
-  Windows and Linux archives have it as `petalstat-sensors`.
+  Windows (x64) and Linux archives have it as `petalstat-sensors`.
   - On Windows both are read from [HWiNFO](https://www.hwinfo.com) while it runs with "Shared Memory Support" on
     (without it the lines leave the readings out). Any CPU, no admin rights.
   - On Linux they come from the kernel. Laptops usually report their fans at once; most desktop boards need the driver of
@@ -155,8 +156,9 @@ The release zip for Windows comes from `scripts\release.ps1` (run it with
 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1`). It refuses uncommitted changes, runs the
 checks above for both builds, checks that `THIRD-PARTY-NOTICES.txt` is current, builds `petalstat.exe` and
 `petalstat-sensors.exe` in `target\dist`, and writes `dist\petalstat-<version>-windows-x64.zip` (the exes, a short
-README.txt, the licences, the Rust standard library's notices and SHA256SUMS.txt) with its checksum beside it.
-`-BasicOnly` leaves out the sensors exe. The Lotus and Plumeria frames (`data/lotus`, `data/plumeria`) always ship in the zip. The `pawnio` build is never shipped. Nothing is signed or uploaded.
+README.txt, the licences, the Rust standard library's notices and SHA256SUMS.txt) with its checksum beside it. On a PC
+with an ARM processor it is `windows-arm64`. `-BasicOnly` leaves out the sensors exe, as in the release for ARM: that
+build looks for what HWiNFO calls the sensors of Intel processors. The Lotus and Plumeria frames (`data/lotus`, `data/plumeria`) always ship in the zip. The `pawnio` build is never shipped. Nothing is signed or uploaded.
 
 `scripts/release.sh` does the same on Linux and macOS, for the system it runs on. On Linux it writes
 `dist/petalstat-<version>-linux-x86_64.tar.gz` with both programs, the icons and `install.sh`. They run only where the C
@@ -164,7 +166,7 @@ library is about as new as on the system they were built on: build on Ubuntu 24.
 (`--max-glibc=2.35` checks it). On macOS it writes `dist/petalstat-<version>-macos-universal.zip` with one PetalStat.app
 for both processors (`rustup target add aarch64-apple-darwin x86_64-apple-darwin` first).
 
-Pushing a tag such as `v0.3.0` makes GitHub build all three (`.github/workflows/release.yml`) and collect them in one
+Pushing a tag such as `v0.3.0` makes GitHub build all of them (`.github/workflows/release.yml`) and collect them in one
 draft release; the tag must match the version in `Cargo.toml`.
 
 Non-test code never panics (`unwrap`, `expect` and `panic!` are denied by lint); a missing sensor is `NaN`/"n/a",

@@ -10,7 +10,7 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo 'THIRD-PARTY-NOTICES.txt'
-$targets = 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-apple-darwin'
+$targets = 'x86_64-pc-windows-msvc', 'aarch64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-apple-darwin'
 
 # Runs cargo and returns what it prints. It reports its downloads as if they were errors, and Windows PowerShell would
 # stop there.

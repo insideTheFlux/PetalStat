@@ -1,4 +1,5 @@
-# Builds the Windows release zip in dist\: the exe(s), a short README, the licence files and checksums.
+# Builds the Windows release zip in dist\: the exe(s), a short README, the licence files and checksums. It is for the
+# kind of processor the machine has: x64 (Intel, AMD) or arm64.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 [-BasicOnly] [-SkipChecks] [-AllowDirty]
 #
 # In order, stopping at the first problem:
@@ -12,7 +13,7 @@
 #  5. Stages <bin>-<version>\: the exe(s), README.txt (written here), LICENSE.txt, NOTICE.txt, THIRD-PARTY-NOTICES.txt,
 #     the toolchain's COPYRIGHT-library.html as rust-std-COPYRIGHT.html, the Lotus and Plumeria frames
 #     (data\lotus, data\plumeria, required; data\pawnio is never shipped), and SHA256SUMS.txt for all of them.
-#  6. Zips the folder to dist\<bin>-<version>-windows-x64.zip and writes the zip's checksum next to it.
+#  6. Zips the folder to dist\<bin>-<version>-windows-<x64 or arm64>.zip and writes the zip's checksum next to it.
 # The `pawnio` build is never shipped (admin rights, narrow hardware, separate LGPL module files). Nothing is signed,
 # uploaded or published by this script.
 param([switch]$BasicOnly, [switch]$SkipChecks, [switch]$AllowDirty)
@@ -57,7 +58,14 @@ try {
     $settingsFolder = Get-Match (Get-Content -Raw src\platform\windows\mod.rs) 'fn settings_dir[\s\S]*?\.join\("([^"]+)"\)' 'the settings folder'
     $runValue = Get-Match (Get-Content -Raw src\platform\windows\startup.rs) 'VALUE_NAME: &str = "([^"]+)"' 'the Run value name'
     $folderName = "$bin-$version"
-    $zipName = "$folderName-windows-x64.zip"
+    # Rust builds for the machine it runs on.
+    $machine = [string]((rustc -vV) -match '^host: ') -replace '^host: ', ''
+    switch -Wildcard ($machine) {
+        'x86_64-*' { $processor = 'x64'; $windows = 'Windows (64-bit, Intel and AMD)' }
+        'aarch64-*' { $processor = 'arm64'; $windows = 'Windows on ARM (64-bit)' }
+        default { throw "no release for $machine" }
+    }
+    $zipName = "$folderName-windows-$processor.zip"
     Say "$display $version ($bin): $zipName"
 
     # 1. A clean working tree.
@@ -127,7 +135,7 @@ try {
     $built = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
 
     $r = New-Object System.Collections.Generic.List[string]
-    $r.Add("$display $version for Windows (64-bit)")
+    $r.Add("$display $version for $windows")
     $r.Add('')
     $r.Add("$display draws your computer as a living flower: one petal per CPU thread, with the load, RAM and GPU drawn")
     $r.Add('live, in four themes (Bloom, Ridge, Lotus, Plumeria). It is a Rust port of CPU Bloom by David Carr')

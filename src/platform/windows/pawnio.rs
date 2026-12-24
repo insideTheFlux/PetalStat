@@ -281,6 +281,7 @@ fn cpu_has_package_sensor() -> bool {
     false
 }
 
+#[cfg(any(target_arch = "x86_64", test))]
 fn package_sensor(vendor: &[u8], max_leaf: u32, leaf6_eax: u32) -> bool {
     vendor == b"GenuineIntel" && max_leaf >= 6 && leaf6_eax & 1 != 0 && leaf6_eax & (1 << 6) != 0
 }

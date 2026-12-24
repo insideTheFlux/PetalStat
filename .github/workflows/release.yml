@@ -46,10 +46,22 @@ jobs:
                  --notes 'Do not publish this yet: the archives are still being built, or a build has failed.' ;;
           esac
 
+  # On a machine of each kind, so that the tests run on both. For ARM only the standard program: the `sensors` build looks
+  # for what HWiNFO calls the sensors of Intel processors.
   windows:
+    name: windows-${{ matrix.processor }}
     needs: draft
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { processor: x64, runner: windows-latest, options: '' }
+          - { processor: arm64, runner: windows-11-arm, options: -BasicOnly }
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
     permissions:
       contents: write       # put the zip in the draft release
       id-token: write       # build provenance attestation
@@ -60,12 +72,16 @@ jobs:
       - name: Rust toolchain
         run: |
           rustup update stable
-          rustc --version
+          rustc -vV
           cargo --version
 
-      # The same script as at home: fmt, clippy, tests, notices check, both builds, the zip and its checksums.
+      # The same script as at home: fmt, clippy, tests, notices check, builds, the zip and its checksums.
       - name: Build the release zip
-        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1 ${{ matrix.options }}
+
+      # Rust for Intel processors runs on ARM too, and would build a second zip for x64 there.
+      - name: The zip is for this kind of processor
+        run: if (-not (Test-Path "dist\*-windows-${{ matrix.processor }}.zip")) { throw "built $(Get-ChildItem -Name dist)" }
 
       - name: Attest build provenance
         if: startsWith(github.ref, 'refs/tags/v')
@@ -183,7 +199,7 @@ jobs:
         run: |
           gh release download "$GITHUB_REF_NAME" --pattern '*.sha256' --dir sums
           cat > notes.md << END
-          - **Windows**, 64-bit: the windows-x64 zip. Not code-signed (Windows SmartScreen shows "Run anyway").
+          - **Windows**, 64-bit: the windows-x64 zip for Intel and AMD processors, the windows-arm64 zip for ARM. Not code-signed (Windows SmartScreen shows "Run anyway").
           - **Linux**, 64-bit Intel and AMD, glibc 2.35 or newer: the linux-x86_64 archive. Its install.sh puts PetalStat in the application menu.
           - **macOS** 12 or newer, Apple silicon and Intel: the macos-universal zip. Not notarised (System Settings > Privacy & Security > "Open Anyway").
 
