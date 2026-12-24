@@ -9,7 +9,7 @@
 #  3. Regenerates THIRD-PARTY-NOTICES.txt and stops if it changed (look at it and commit it first).
 #  4. Builds the basic exe and, unless -BasicOnly, the `sensors` exe (HWiNFO) with `cargo build --release --locked` in
 #     target\dist, so target\release (where a copy may be running) is not touched. Checks that each is a windowed
-#     program and answers --list-themes.
+#     program with its icon and answers --list-themes.
 #  5. Stages <bin>-<version>\: the exe(s), README.txt (written here), LICENSE.txt, NOTICE.txt, THIRD-PARTY-NOTICES.txt,
 #     the toolchain's COPYRIGHT-library.html as rust-std-COPYRIGHT.html, the Lotus and Plumeria frames
 #     (data\lotus, data\plumeria, required; data\pawnio is never shipped), and SHA256SUMS.txt for all of them.
@@ -108,6 +108,9 @@ try {
         Invoke-Step "cargo build --release ($($b.Label))" { cargo build -q --release --locked --target-dir $targetDir $b.Features }
         $built = Join-Path $targetDir "release\$bin.exe"
         if ((Get-Subsystem $built) -ne 2) { throw "$($b.Exe) is not a windowed program (a console window would open)" }
+        # build.rs goes on without the icon and the name when there is no resource compiler. They come together.
+        $named = (Get-Item $built).VersionInfo.FileDescription
+        if ($named -ne $display) { throw "$($b.Exe) lacks its icon and name: '$named' (is the Windows SDK installed?)" }
         # Piped on purpose: Windows PowerShell only waits for a windowed program and collects its output in a pipeline.
         $themes = (& $built --list-themes | Out-String).Trim() -replace '\s+', ' '
         if ($LASTEXITCODE -ne 0 -or $themes -notmatch '\bbloom\b') { throw "$($b.Exe) --list-themes did not answer: '$themes'" }
