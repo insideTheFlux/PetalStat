@@ -1,6 +1,6 @@
 THIRD-PARTY NOTICES
 
-petalstat 0.2.0 is released under the MIT License (see LICENSE and NOTICE). Its programs for Windows,
+petalstat 0.3.0 is released under the MIT License (see LICENSE and NOTICE). Its programs for Windows,
 Linux and macOS contain the third-party software listed below, each under the licence named; not every library is in
 each program. Where a library is offered under a choice of licences, the one it is used under here is named. No GPL,
 LGPL or AGPL code is included.

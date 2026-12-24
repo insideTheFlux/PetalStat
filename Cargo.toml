@@ -1,6 +1,6 @@
 [package]
 name = "petalstat"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "PetalStat: a live system monitor that draws your CPU as a glowing flower (a Rust port of CPU Bloom by David Carr)"
 license = "MIT"
