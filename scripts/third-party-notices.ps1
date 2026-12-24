@@ -11,21 +11,28 @@ $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo 'THIRD-PARTY-NOTICES.txt'
 $targets = 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-apple-darwin'
+
+# Runs cargo and returns what it prints. It reports its downloads as if they were errors, and Windows PowerShell would
+# stop there.
+function Invoke-Cargo {
+    $ErrorActionPreference = 'Continue'
+    cargo @args 2>$null
+    if ($LASTEXITCODE -ne 0) { throw "cargo $args failed" }
+}
+
 Push-Location $repo
 try {
     # The libraries in the programs: normal dependencies for each target, every build feature (they add no
     # libraries, but this keeps the list complete if one ever does). Build-only dependencies are not in them.
     $found = @{}
     foreach ($target in $targets) {
-        $tree = cargo tree -e normal --target $target --all-features --prefix none --format '{p}' 2>$null
-        if ($LASTEXITCODE -ne 0) { throw "cargo tree failed for $target" }
+        $tree = Invoke-Cargo tree -e normal --target $target --all-features --prefix none --format '{p}'
         $wanted = @{}
         foreach ($line in $tree) {
             # The program itself is listed too, with the path of its folder.
             if ($line -match '^(\S+) v(\S+)' -and $line -notmatch '\(([A-Za-z]:\\|/)') { $wanted["$($line -replace '^(\S+) v(\S+).*$', '$1 $2')"] = $true }
         }
-        $json = cargo metadata --format-version 1 --filter-platform $target --all-features 2>$null
-        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $target" }
+        $json = Invoke-Cargo metadata --format-version 1 --filter-platform $target --all-features
         # Without the lists of features: a library has both `USB` and `usb`, which are the same to PowerShell.
         $meta = ($json -replace '"features":\{[^{}]*\}', '"features":{}') | ConvertFrom-Json
         $root = $meta.packages | Where-Object { $null -eq $_.source -and $_.manifest_path -like "$repo*" } | Select-Object -First 1
