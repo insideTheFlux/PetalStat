@@ -10,27 +10,28 @@ that draws your CPU as a glowing flower. For Windows (Intel, AMD and ARM), Linux
 
 *Top row: the standard build, no extra hardware access. Bottom row: the `petalstat-sensors` build with HWiNFO's shared memory on, which adds CPU temperature and fan speeds. All on Windows.*
 
-| System | State |
-|---|---|
-| **Windows** | Developed and tested on Windows 11. |
-| **Windows on ARM** | New, and not yet tried on a PC of that kind: the release workflow builds it on an ARM machine and runs the tests there. |
-| **Linux** | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
-| **macOS** 12 or newer | New, and **not yet tried on a real Mac**: it is built for Apple silicon and Intel, and the release workflow runs the tests on both. |
+## Download and install
 
-## Installing
+| For | File | State |
+|---|---|---|
+| **Windows**, Intel or AMD | `petalstat-<version>-windows-x64.zip` | Developed and tested on Windows 11. |
+| **Windows**, ARM | `petalstat-<version>-windows-arm64.zip` | New. The tests pass on an ARM machine, but **nobody has tried its window yet**. |
+| **Linux**, Intel or AMD | `petalstat-<version>-linux-x86_64.tar.gz` | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
+| **macOS** 12 or newer, Apple silicon and Intel | `petalstat-<version>-macos-universal.zip` | New. The tests pass on both kinds of Mac, but **nobody has tried its window yet**. |
 
-Version 0.2.0 has a zip for Windows only; later [releases](https://github.com/insideTheFlux/PetalStat/releases) have an
-archive for each system. None of them is signed with a developer's certificate, hence the warnings below; build from
-source if you prefer.
+They are on the [releases page](https://github.com/insideTheFlux/PetalStat/releases) (version 0.2.0 has only the first),
+all for 64-bit systems. Each has its checksum beside it (`.sha256`), and
+`gh attestation verify <file> -R insideTheFlux/PetalStat` shows that GitHub built it from this repository. None of them
+is signed with a developer's certificate, hence the warnings below; build from source if you prefer.
 
-- **Windows:** unpack the `windows-x64` zip, or `windows-arm64` for a PC with an ARM processor such as a Snapdragon, and
-  start `petalstat.exe`. Windows SmartScreen shows "Run anyway", and Smart App Control may block it.
-- **Linux** (64-bit Intel or AMD, glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12): unpack the `linux-x86_64`
-  archive. `./petalstat` runs from that folder as it is; `./install.sh` puts it in the application menu, for you alone
-  and without root (`./install.sh --help` has the rest: for every account, with the sensors build, removing it).
+- **Windows:** unpack the zip and start `petalstat.exe`. SmartScreen shows "Run anyway", and Smart App Control may block
+  it. The x64 zip also has `petalstat-sensors.exe` (see "Builds" below).
+- **Linux** (glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12): unpack the archive. `./petalstat` runs from that
+  folder as it is, and so does `./petalstat-sensors`; `./install.sh` puts it in the application menu, for you alone and
+  without root (`./install.sh --help` has the rest: for every account, with the sensors build, removing it).
   With a glibc older than 2.39 a terminal shows a line about a "weak version" at the start, which is harmless.
-- **macOS:** unpack the `macos-universal` zip and drag PetalStat into the Applications folder. It is not notarised by
-  Apple, so the first start is refused; then click "Open Anyway" in System Settings > Privacy & Security.
+- **macOS:** unpack the zip and drag PetalStat into the Applications folder. It is not notarised by Apple, so the first
+  start is refused; then click "Open Anyway" in System Settings > Privacy & Security.
 
 ## What it shows
 
@@ -55,6 +56,8 @@ cargo run --release -- --overlay          # a small borderless always-on-top flo
 cargo run --release -- --start-minimized  # start in the tray
 cargo run --release -- --list-themes
 ```
+
+A downloaded PetalStat takes the same options after its name: `petalstat --overlay`.
 
 On Windows the exe is a windowed program: no console window opens beside it. Started from a terminal it prints there
 (`--list-themes`, error messages); PowerShell does not wait for windowed programs, so its prompt may come back first.
@@ -158,7 +161,8 @@ checks above for both builds, checks that `THIRD-PARTY-NOTICES.txt` is current, 
 `petalstat-sensors.exe` in `target\dist`, and writes `dist\petalstat-<version>-windows-x64.zip` (the exes, a short
 README.txt, the licences, the Rust standard library's notices and SHA256SUMS.txt) with its checksum beside it. On a PC
 with an ARM processor it is `windows-arm64`. `-BasicOnly` leaves out the sensors exe, as in the release for ARM: that
-build looks for what HWiNFO calls the sensors of Intel processors. The Lotus and Plumeria frames (`data/lotus`, `data/plumeria`) always ship in the zip. The `pawnio` build is never shipped. Nothing is signed or uploaded.
+build looks for what HWiNFO calls the sensors of Intel processors. The Lotus and Plumeria frames (`data/lotus`,
+`data/plumeria`) always ship in the zip. The `pawnio` build is never shipped. Nothing is signed or uploaded.
 
 `scripts/release.sh` does the same on Linux and macOS, for the system it runs on. On Linux it writes
 `dist/petalstat-<version>-linux-x86_64.tar.gz` with both programs, the icons and `install.sh`. They run only where the C
@@ -166,8 +170,8 @@ library is about as new as on the system they were built on: build on Ubuntu 24.
 (`--max-glibc=2.35` checks it). On macOS it writes `dist/petalstat-<version>-macos-universal.zip` with one PetalStat.app
 for both processors (`rustup target add aarch64-apple-darwin x86_64-apple-darwin` first).
 
-Pushing a tag such as `v0.3.0` makes GitHub build all of them (`.github/workflows/release.yml`) and collect them in one
-draft release; the tag must match the version in `Cargo.toml`.
+Pushing a tag such as `v0.3.0` makes GitHub build all four downloads (`.github/workflows/release.yml`), each on a
+machine of its own kind, and collect them in one draft release; the tag must match the version in `Cargo.toml`.
 
 Non-test code never panics (`unwrap`, `expect` and `panic!` are denied by lint); a missing sensor is `NaN`/"n/a",
 never zero. The only `unsafe` code is in `src/platform/`: in `windows/`, `unix/clock.rs`, `linux/display.rs` and
