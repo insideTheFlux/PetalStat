@@ -1,11 +1,23 @@
 //! The tray icon, ported from `initializeDesktopControls()` in `reference/DesktopControls.pde`: a small flower
 //! icon with a menu (Show, Show Overlay, Theme, Preferences, Minimize to tray, Quit) that wakes the window when
-//! clicked. The `tray-icon` crate delivers menu and click events on its own thread; they are forwarded to the window's
-//! event loop as [`UserEvent`]s.
+//! clicked. What the user chooses reaches the window's event loop as a [`UserEvent`].
+//!
+//! The menu is described here once. How the icon gets into the tray differs: [`native`] for Windows' notification area
+//! and macOS' menu bar, [`sni`] for the Linux desktops.
 
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
-use winit::event_loop::EventLoopProxy;
+#[cfg(any(windows, target_os = "macos"))]
+mod native;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+mod none;
+#[cfg(target_os = "linux")]
+mod sni;
+
+#[cfg(any(windows, target_os = "macos"))]
+pub(super) use native::Tray;
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub(super) use none::Tray;
+#[cfg(target_os = "linux")]
+pub(super) use sni::Tray;
 
 /// What the tray asks the window to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,7 +46,7 @@ const QUIT: &str = "quit";
 const THEME_PREFIX: &str = "theme:";
 
 /// What a menu item id stands for.
-pub(super) fn event_for_id(id: &str) -> Option<UserEvent> {
+fn event_for_id(id: &str) -> Option<UserEvent> {
     match id {
         SHOW => Some(UserEvent::Show),
         OVERLAY => Some(UserEvent::ShowOverlay),
@@ -48,81 +60,42 @@ pub(super) fn event_for_id(id: &str) -> Option<UserEvent> {
     }
 }
 
-/// The tray icon. Dropping it removes the icon from the tray.
-pub(super) struct Tray {
-    _icon: TrayIcon,
+/// A line of the menu that can be chosen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Item {
+    id: String,
+    label: String,
 }
 
-impl Tray {
-    /// Creates the icon and its menu; clicks and menu choices are sent to `proxy`. `themes` are `(id, name)`.
-    /// Must be called on the thread that runs the event loop, once it is running.
-    pub(super) fn new(
-        themes: &[(&'static str, &'static str)],
-        proxy: &EventLoopProxy<UserEvent>,
-    ) -> Result<Self, String> {
-        let failed = |what: &str, e: &dyn std::fmt::Display| format!("tray {what}: {e}");
-        let menu = Menu::new();
-        let item = |id: &str, text: &str| MenuItem::with_id(id, text, true, None);
-        let theme_menu = Submenu::new("Theme", true);
-        for (id, name) in themes {
-            theme_menu
-                .append(&item(&format!("{THEME_PREFIX}{id}"), name))
-                .map_err(|e| failed("menu", &e))?;
-        }
-        menu.append(&item(SHOW, &format!("Show {}", crate::APP_NAME)))
-            .map_err(|e| failed("menu", &e))?;
-        menu.append(&item(OVERLAY, "Show Overlay"))
-            .map_err(|e| failed("menu", &e))?;
-        menu.append(&theme_menu).map_err(|e| failed("menu", &e))?;
-        menu.append(&item(PREFERENCES, "Preferences..."))
-            .map_err(|e| failed("menu", &e))?;
-        menu.append(&item(MINIMIZE, "Minimize to tray"))
-            .map_err(|e| failed("menu", &e))?;
-        menu.append(&PredefinedMenuItem::separator())
-            .map_err(|e| failed("menu", &e))?;
-        menu.append(&item(QUIT, "Quit")).map_err(|e| failed("menu", &e))?;
-
-        let size = 32; // Windows scales it to the tray size
-        let icon =
-            Icon::from_rgba(crate::icon::flower_rgba(size), size, size).map_err(|e| failed("icon", &e))?;
-        let to_window = proxy.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            if let Some(event) = event_for_id(&e.id().0) {
-                let _ = to_window.send_event(event);
-            }
-        }));
-        let to_window = proxy.clone();
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| match e {
-            TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            }
-            | TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
-                ..
-            } => {
-                let _ = to_window.send_event(UserEvent::Show);
-            }
-            _ => {}
-        }));
-        let icon = TrayIconBuilder::new()
-            .with_menu(Box::new(menu))
-            .with_menu_on_left_click(false)
-            .with_tooltip(crate::APP_NAME)
-            .with_icon(icon)
-            .build()
-            .map_err(|e| failed("icon", &e))?;
-        Ok(Self { _icon: icon })
-    }
+/// One line of the menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Entry {
+    Item(Item),
+    Submenu(&'static str, Vec<Item>),
+    Separator,
 }
 
-impl Drop for Tray {
-    fn drop(&mut self) {
-        // No handler may outlive the window's event loop.
-        MenuEvent::set_event_handler(None::<fn(MenuEvent)>);
-        TrayIconEvent::set_event_handler(None::<fn(TrayIconEvent)>);
-    }
+/// The menu from top to bottom. `themes` are `(id, name)`.
+fn entries(themes: &[(&'static str, &'static str)]) -> Vec<Entry> {
+    let item = |id: &str, label: &str| {
+        Entry::Item(Item {
+            id: id.to_string(),
+            label: label.to_string(),
+        })
+    };
+    let themes = themes.iter().map(|(id, name)| Item {
+        id: format!("{THEME_PREFIX}{id}"),
+        label: (*name).to_string(),
+    });
+    vec![
+        item(SHOW, &format!("Show {}", crate::APP_NAME)),
+        item(OVERLAY, "Show Overlay"),
+        Entry::Submenu("Theme", themes.collect()),
+        item(PREFERENCES, "Preferences..."),
+        item(MINIMIZE, "Minimize to tray"),
+        Entry::Separator,
+        item(QUIT, "Quit"),
+    ]
 }
 
 #[cfg(test)]
@@ -143,5 +116,38 @@ mod tests {
         assert_eq!(event_for_id("theme:"), None);
         assert_eq!(event_for_id("unknown"), None);
         assert_eq!(event_for_id(""), None);
+    }
+
+    #[test]
+    fn every_line_of_the_menu_does_something() {
+        let entries = entries(&[("bloom", "Bloom"), ("ridge", "Ridge")]);
+        let mut labels = Vec::new();
+        for entry in &entries {
+            let items = match entry {
+                Entry::Item(item) => std::slice::from_ref(item),
+                Entry::Submenu(label, items) => {
+                    labels.push(*label);
+                    items
+                }
+                Entry::Separator => &[],
+            };
+            for item in items {
+                assert!(event_for_id(&item.id).is_some(), "{item:?}");
+                labels.push(&item.label);
+            }
+        }
+        assert_eq!(
+            labels,
+            [
+                "Show PetalStat",
+                "Show Overlay",
+                "Theme",
+                "Bloom",
+                "Ridge",
+                "Preferences...",
+                "Minimize to tray",
+                "Quit"
+            ]
+        );
     }
 }

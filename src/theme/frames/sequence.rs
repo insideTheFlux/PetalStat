@@ -270,7 +270,12 @@ impl FrameSequenceTheme {
             (22.0 * k).max(11.0),
             [255, 255, 255, 210],
         );
-        let hint = format!("Put them in data\\{} next to petalstat.exe", self.spec.folder);
+        let hint = format!(
+            "Put them in data{}{} next to petalstat{}",
+            std::path::MAIN_SEPARATOR,
+            self.spec.folder,
+            std::env::consts::EXE_SUFFIX
+        );
         canvas.text_centered(
             &hint,
             w / 2.0,
@@ -704,13 +709,12 @@ mod tests {
             paused: false,
         };
         theme.draw(&frame, &mut Canvas::new(&mut scene, &mut measure, 820.0, 820.0));
-        assert_eq!(
-            texts(&scene),
-            vec![
-                "Lotus frames not found",
-                "Put them in data\\lotus next to petalstat.exe"
-            ]
-        );
+        let hint = if cfg!(windows) {
+            "Put them in data\\lotus next to petalstat.exe"
+        } else {
+            "Put them in data/lotus next to petalstat"
+        };
+        assert_eq!(texts(&scene), vec!["Lotus frames not found", hint]);
         assert!(scene.images().is_empty());
         assert!(theme.legend().starts_with("openness = average CPU · 0%"));
     }

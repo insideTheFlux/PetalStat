@@ -3,7 +3,7 @@
 #![allow(unsafe_code)]
 
 use crate::error::{Error, Result};
-use crate::gpu::{GpuCounters, busiest};
+use crate::gpu::{GpuCounters, GpuReading, LABEL_BUSIEST, busiest};
 use windows::Win32::System::Performance::{
     PDH_FMT, PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
     PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW, PdhOpenQueryW,
@@ -125,13 +125,14 @@ impl PdhGpuCounters {
 }
 
 impl GpuCounters for PdhGpuCounters {
-    fn sample(&mut self) -> f32 {
+    fn sample(&mut self) -> GpuReading {
         // SAFETY: `self.query` is an open query handle for the lifetime of `self`.
         if unsafe { PdhCollectQueryData(self.query) } != 0 {
-            return f32::NAN;
+            return GpuReading::MISSING;
         }
-        self.read_instances()
-            .map_or(f32::NAN, |v| busiest(&v, &self.software))
+        self.read_instances().map_or(GpuReading::MISSING, |v| {
+            GpuReading::load(busiest(&v, &self.software), LABEL_BUSIEST)
+        })
     }
 }
 
@@ -155,7 +156,7 @@ mod tests {
         match PdhGpuCounters::open() {
             Ok(mut counters) => {
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                let v = counters.sample();
+                let v = counters.sample().percent;
                 eprintln!("gpu busiest engine: {v}");
                 assert!(v.is_nan() || (0.0..=100.0).contains(&v));
             }

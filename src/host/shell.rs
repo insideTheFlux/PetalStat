@@ -39,6 +39,10 @@ pub(super) struct Shell {
     drag_from: Option<(f64, f64)>,
     /// The overlay moved or was resized since it was last saved.
     overlay_dirty: bool,
+    /// The user has taken hold of the overlay. Until then, it is the window system that puts it somewhere.
+    overlay_held: bool,
+    /// When the window system last said that it moved the overlay for the user; saved once it stays put.
+    overlay_moved_at: Option<Instant>,
 }
 
 impl Shell {
@@ -70,7 +74,14 @@ impl Shell {
             cursor: None,
             drag_from: None,
             overlay_dirty: false,
+            overlay_held: false,
+            overlay_moved_at: None,
         }
+    }
+
+    /// Reads the saved geometry anew for this screen, when it only became known later.
+    pub(super) fn use_screen(&mut self, screen: Rect) {
+        *self = Self::with(self.store.take(), screen, screen, self.overlay);
     }
 
     /// True in overlay mode.
@@ -80,32 +91,16 @@ impl Shell {
 
     /// How the window is created.
     pub(super) fn attributes(&self, dpi: f64) -> WindowAttributes {
-        let base = Window::default_attributes()
-            .with_visible(true)
-            .with_window_icon(crate::icon::window_icon(32));
-        // The taskbar and Alt+Tab use the large icon; without one they enlarge the 32 px icon above, which looks soft
-        // at 150 % and 200 % scaling.
-        #[cfg(windows)]
-        let base = {
-            use winit::platform::windows::WindowAttributesExtWindows;
-            base.with_taskbar_icon(crate::icon::window_icon(crate::icon::large_icon_size(dpi)))
-        };
+        let base = super::desktop::dress(Window::default_attributes().with_visible(true), self.overlay, dpi);
         if self.overlay {
             let size = u32::try_from(self.overlay_geometry.size).unwrap_or(160);
             let (x, y) = self.overlay_geometry.position(self.screen);
-            let attributes = base
-                .with_title(format!("{} Overlay", crate::APP_NAME))
+            base.with_title(format!("{} Overlay", crate::APP_NAME))
                 .with_decorations(false)
                 .with_resizable(false)
                 .with_inner_size(PhysicalSize::new(size, size))
                 .with_position(PhysicalPosition::new(x, y))
-                .with_window_level(WindowLevel::AlwaysOnTop);
-            #[cfg(windows)]
-            let attributes = {
-                use winit::platform::windows::WindowAttributesExtWindows;
-                attributes.with_skip_taskbar(true)
-            };
-            attributes
+                .with_window_level(WindowLevel::AlwaysOnTop)
         } else {
             // Until a size has been saved, the first-launch size follows the screen's scaling.
             let normal = if self.normal_saved {
@@ -131,12 +126,16 @@ impl Shell {
         }
     }
 
-    /// Saves a pending size once it has been still for a moment (or at once with `force`). Returns a message
+    /// Saves a pending size or place once it has been still for a moment (or at once with `force`). Returns a message
     /// when saving failed.
     pub(super) fn save_due(&mut self, now: Instant, force: bool) -> Option<String> {
+        let still = |since: Instant| force || now.saturating_duration_since(since) >= SAVE_DELAY;
+        if self.overlay_moved_at.is_some_and(still) {
+            return self.save_overlay();
+        }
         let mut message = None;
         if let Some((changed, g)) = self.pending
-            && (force || now.saturating_duration_since(changed) >= SAVE_DELAY)
+            && still(changed)
         {
             self.pending = None;
             self.normal = g;
@@ -178,6 +177,20 @@ impl Shell {
         }
     }
 
+    /// The user takes hold of the overlay, and the window system moves it from here on. True for the overlay.
+    pub(super) fn hold(&mut self) -> bool {
+        self.overlay_held |= self.overlay;
+        self.overlay
+    }
+
+    /// The window system says that the window now sits at `(x, y)`.
+    pub(super) fn moved(&mut self, x: i32, y: i32, now: Instant) {
+        if self.overlay_held {
+            self.overlay_moved(x, y);
+            self.overlay_moved_at = Some(now);
+        }
+    }
+
     /// The wheel turned by `notches` (up is positive). Returns the new overlay side in pixels when it changed.
     pub(super) fn wheel(&mut self, notches: f32) -> Option<u32> {
         if !self.overlay {
@@ -206,6 +219,7 @@ impl Shell {
     /// Saves the overlay geometry now. Returns a message when saving failed.
     pub(super) fn save_overlay(&mut self) -> Option<String> {
         self.overlay_dirty = false;
+        self.overlay_moved_at = None;
         let store = self.store.as_ref()?;
         store.save_overlay(self.overlay_geometry).err()
     }
@@ -298,6 +312,49 @@ mod tests {
         // A click without moving does not need saving.
         shell.pressed();
         assert!(!shell.released());
+    }
+
+    #[test]
+    fn the_place_the_window_system_moves_the_overlay_to_is_saved_once_it_stays_there() {
+        let (store, dir) = temp_store("moved");
+        let mut shell = Shell::with(Some(store.clone()), SCREEN, SCREEN, true);
+        let t0 = Instant::now();
+        let later = |ms| t0 + Duration::from_millis(ms);
+        // Before the user touches it, it is the window system that puts it somewhere: not worth remembering.
+        shell.moved(5, 32, t0);
+        assert!(shell.save_due(later(5000), true).is_none());
+        assert!(!dir.join("overlay.properties").exists());
+        assert!(shell.hold());
+        shell.moved(300, 200, later(5000));
+        shell.moved(310, 210, later(5300));
+        shell.save_due(later(5500), false);
+        assert!(!dir.join("overlay.properties").exists(), "still moving");
+        assert!(shell.save_due(later(5700), false).is_none());
+        let saved = store.load_overlay(SCREEN);
+        assert_eq!((saved.x, saved.y), (Some(310), Some(210)));
+        // Closing saves at once.
+        shell.moved(400, 220, later(6000));
+        assert!(shell.save_due(later(6000), true).is_none());
+        assert_eq!(store.load_overlay(SCREEN).x, Some(400));
+        // The normal window's place is not kept.
+        let mut normal = Shell::with(Some(store), SCREEN, SCREEN, false);
+        assert!(!normal.hold());
+        normal.moved(1, 1, t0);
+        assert!(normal.overlay_moved_at.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_screen_that_becomes_known_later_is_used() {
+        let mut shell = Shell::with(None, SCREEN, SCREEN, true);
+        assert_eq!(shell.overlay_geometry.size, 162);
+        shell.use_screen(Rect {
+            height: 2160,
+            width: 3840,
+            ..SCREEN
+        });
+        assert_eq!(shell.overlay_geometry.size, 324);
+        assert!(shell.is_overlay());
     }
 
     #[test]

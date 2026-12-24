@@ -1,6 +1,8 @@
-# Writes THIRD-PARTY-NOTICES.txt: the copyright and licence texts of every library compiled into the Windows exe,
-# plus the embedded font and the Rust standard library. Run it from anywhere after the dependencies change:
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\third-party-notices.ps1
+# Writes THIRD-PARTY-NOTICES.txt: the copyright and licence texts of every library compiled into the programs for
+# Windows, Linux and macOS, plus the embedded font and the Rust standard library. Run it from anywhere after the
+# dependencies change; the result is the same on every system:
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\third-party-notices.ps1       (Windows)
+#   pwsh -NoProfile -File scripts/third-party-notices.ps1                                     (PowerShell 7 elsewhere)
 # It reads only Cargo's metadata, the downloaded crate sources and the Rust toolchain; it changes nothing else.
 # Where a library offers a choice of licences, MIT is used when offered, else the most permissive one offered.
 # A library that ships no licence file gets the standard text with its authors as the copyright holders; those are
@@ -8,22 +10,34 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
 $out = Join-Path $repo 'THIRD-PARTY-NOTICES.txt'
-$target = 'x86_64-pc-windows-msvc'
+$targets = 'x86_64-pc-windows-msvc', 'x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-apple-darwin'
 Push-Location $repo
 try {
-    # The libraries in the exe: normal dependencies for the Windows target, every build feature (they add no
-    # libraries, but this keeps the list complete if one ever does). Build-only dependencies are not in the exe.
-    $tree = cargo tree -e normal --target $target --all-features --prefix none --format '{p}' 2>$null
-    if ($LASTEXITCODE -ne 0) { throw 'cargo tree failed' }
-    $wanted = @{}
-    foreach ($line in $tree) {
-        if ($line -match '^(\S+) v(\S+)' -and $line -notmatch '\([A-Za-z]:\\') { $wanted["$($Matches[1]) $($Matches[2])"] = $true }
+    # The libraries in the programs: normal dependencies for each target, every build feature (they add no
+    # libraries, but this keeps the list complete if one ever does). Build-only dependencies are not in them.
+    $found = @{}
+    foreach ($target in $targets) {
+        $tree = cargo tree -e normal --target $target --all-features --prefix none --format '{p}' 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "cargo tree failed for $target" }
+        $wanted = @{}
+        foreach ($line in $tree) {
+            # The program itself is listed too, with the path of its folder.
+            if ($line -match '^(\S+) v(\S+)' -and $line -notmatch '\(([A-Za-z]:\\|/)') { $wanted["$($line -replace '^(\S+) v(\S+).*$', '$1 $2')"] = $true }
+        }
+        $json = cargo metadata --format-version 1 --filter-platform $target --all-features 2>$null
+        if ($LASTEXITCODE -ne 0) { throw "cargo metadata failed for $target" }
+        # Without the lists of features: a library has both `USB` and `usb`, which are the same to PowerShell.
+        $meta = ($json -replace '"features":\{[^{}]*\}', '"features":{}') | ConvertFrom-Json
+        $root = $meta.packages | Where-Object { $null -eq $_.source -and $_.manifest_path -like "$repo*" } | Select-Object -First 1
+        foreach ($p in $meta.packages) {
+            $id = "$($p.name) $($p.version)"
+            if ($p.source -and $wanted.ContainsKey($id)) { $found[$id] = $p }
+        }
     }
-    $meta = (cargo metadata --format-version 1 --filter-platform $target --all-features 2>$null) | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) { throw 'cargo metadata failed' }
-    $root = $meta.packages | Where-Object { $null -eq $_.source -and $_.manifest_path -like "$repo*" } | Select-Object -First 1
-    $packages = $meta.packages | Where-Object { $_.source -and $wanted.ContainsKey("$($_.name) $($_.version)") } |
-        Sort-Object name, { [version]($_.version -replace '[-+].*$', '') }
+    # Sorted by character codes: Sort-Object goes by the system's language, and the order would change with the machine.
+    $ids = [string[]]@($found.Keys)
+    [Array]::Sort($ids, [StringComparer]::Ordinal)
+    $packages = $ids | ForEach-Object { $found[$_] }
     $sysroot = (rustc --print sysroot).Trim()
 } finally { Pop-Location }
 $templates = Join-Path $sysroot 'share\doc\rust\licenses'
@@ -62,12 +76,13 @@ function Get-Kind([IO.FileInfo]$file) {
     if ($t -match 'Permission to use, copy, modify, and/or distribute this software') { return 'ISC' }
     if ($t -match 'Redistribution and use in source and binary forms') { return 'BSD' }
     if ($t -match 'UNICODE LICENSE') { return 'Unicode-3.0' }
+    if ($t -match 'free and unencumbered software released into the public domain') { return 'Unlicense' }
     return 'unknown'
 }
 
 # The licence(s) to use from an SPDX expression: one per AND part, the preferred alternative of each OR part that the
 # crate ships a text for (else the preferred one).
-$preference = 'MIT', 'BSD-3-Clause', 'BSD-2-Clause', 'ISC', 'Zlib', 'Apache-2.0', 'Unicode-3.0'
+$preference = 'MIT', 'BSD-3-Clause', 'BSD-2-Clause', 'ISC', 'Zlib', 'Apache-2.0', 'Unicode-3.0', 'Unlicense'
 function Select-Licences([string]$expr, $files) {
     $expr = $expr -replace '/', ' OR '
     foreach ($part in ($expr -split '\s+AND\s+')) {
@@ -87,11 +102,13 @@ $rule = '=' * 100
 
 Add 'THIRD-PARTY NOTICES'
 Add ''
-Add "$($root.name) $($root.version) is released under the MIT License (see LICENSE and NOTICE). It contains the"
-Add 'third-party software listed below, each under the licence named. Where a library is offered under a choice of'
-Add 'licences, the one it is used under here is named. No GPL, LGPL or AGPL code is included.'
+Add "$($root.name) $($root.version) is released under the MIT License (see LICENSE and NOTICE). Its programs for Windows,"
+Add 'Linux and macOS contain the third-party software listed below, each under the licence named; not every library is in'
+Add 'each program. Where a library is offered under a choice of licences, the one it is used under here is named. No GPL,'
+Add 'LGPL or AGPL code is included.'
 Add ''
-Add "This file is generated by scripts/third-party-notices.ps1 for the target $target."
+Add 'This file is generated by scripts/third-party-notices.ps1 for these targets:'
+Add ($targets -join ', ')
 Add ''
 
 Add $rule

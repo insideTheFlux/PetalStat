@@ -2,11 +2,11 @@
 //! temperature every second, published as an `Arc<Snapshot>` the render thread can grab without blocking on a read.
 
 use crate::fake::{LOAD_RANGE, Schedule, TEMP_RANGE};
-use crate::gpu::{LABEL_BUSIEST, LABEL_PLAIN};
+use crate::gpu::{GpuReading, LABEL_PLAIN};
 use crate::platform::Platform;
 use crate::sensors::{Selected, select};
 use crate::snapshot::Snapshot;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -38,6 +38,10 @@ pub trait Probe {
     fn hw(&mut self) -> Option<Selected> {
         None
     }
+    /// Load average over 1, 5 and 15 minutes, `None` where the system keeps none.
+    fn load_average(&mut self) -> Option<[f32; 3]> {
+        None
+    }
 }
 
 /// The sampling logic without the thread or the clock, so it can be tested with a fake probe and fake time.
@@ -47,6 +51,8 @@ pub struct Core<P: Probe> {
     fake_temp: Option<Schedule>,
     next_mem: Duration,
     next_slow: Duration,
+    /// GPU temperature that came with the GPU thread's reading; the hardware monitor's goes first.
+    gpu_temp_c: f32,
     current: Snapshot,
 }
 
@@ -59,19 +65,23 @@ impl<P: Probe> Core<P> {
             fake_temp,
             next_mem: Duration::ZERO,
             next_slow: Duration::ZERO,
+            gpu_temp_c: f32::NAN,
             current: Snapshot::empty(cpu_count),
         }
     }
 
-    /// Records the GPU thread's latest reading: busiest engine in percent, `NaN` when there is none.
-    pub fn set_gpu(&mut self, percent: f32) {
-        let seen = percent.is_finite();
+    /// Records the GPU thread's latest reading.
+    pub fn set_gpu(&mut self, reading: GpuReading) {
+        let seen = reading.percent.is_finite();
         self.current.gpu_util = if seen {
-            (percent / 100.0).clamp(0.0, 1.0)
+            (reading.percent / 100.0).clamp(0.0, 1.0)
         } else {
             f32::NAN
         };
-        self.current.gpu_label = String::from(if seen { LABEL_BUSIEST } else { LABEL_PLAIN });
+        self.current.gpu_label = String::from(if seen { reading.label } else { LABEL_PLAIN });
+        self.current.gpu_mem_used_gib = reading.mem_used_gib;
+        self.current.gpu_mem_total_gib = reading.mem_total_gib;
+        self.gpu_temp_c = reading.temp_c;
     }
 
     /// Makes the next tick refresh RAM and temperature at once (used when the window comes back).
@@ -101,13 +111,14 @@ impl<P: Probe> Core<P> {
             self.next_mem = elapsed + MEM_PERIOD;
         }
         if elapsed >= self.next_slow {
-            // Windows has no standard temperature or fan API: PawnIO (CPU package, when elevated) and HWiNFO
-            // (when it runs) supply them. Missing means NaN / no fans, never zero. The test hook overrides the CPU
-            // temperature.
+            // Linux and macOS have sensors of their own. Windows has no standard temperature or fan API: PawnIO (CPU
+            // package, when elevated) and HWiNFO (when it runs) supply them. Missing means NaN / no fans, never
+            // zero. The test hook overrides the CPU temperature.
             let hw = self.probe.hw().unwrap_or_default();
             self.current.temp_c = hw.cpu_temp_c.unwrap_or(f32::NAN);
-            self.current.gpu_temp_c = hw.gpu_temp_c.unwrap_or(f32::NAN);
+            self.current.gpu_temp_c = hw.gpu_temp_c.unwrap_or(self.gpu_temp_c);
             self.current.cpu_fans = hw.cpu_fans;
+            self.current.load_avg = self.probe.load_average();
             if let Some(schedule) = &self.fake_temp {
                 self.current.temp_c = schedule.value_at(elapsed.as_secs_f32());
             }
@@ -153,8 +164,23 @@ impl Probe for SysinfoProbe {
         if total == 0 {
             return None;
         }
-        let used = total.saturating_sub(system.available_memory());
+        // On macOS "available" also counts memory that programs are using at the moment, so everything but it is far
+        // too little; sysinfo's own figure there is the one Activity Monitor shows as "Memory Used".
+        let used = if cfg!(target_os = "macos") {
+            system.used_memory()
+        } else {
+            total.saturating_sub(system.available_memory())
+        };
         Some((used as f32 / GIB, total as f32 / GIB))
+    }
+
+    fn load_average(&mut self) -> Option<[f32; 3]> {
+        // Windows keeps none (sysinfo would start counting one of its own there), and the original shows none.
+        if cfg!(windows) {
+            return None;
+        }
+        let load = sysinfo::System::load_average().ok()?;
+        Some([load.one as f32, load.five as f32, load.fifteen as f32])
     }
 }
 
@@ -162,8 +188,18 @@ struct Shared {
     latest: Mutex<Arc<Snapshot>>,
     running: AtomicBool,
     background: AtomicBool,
-    /// Latest GPU reading in percent as `f32` bits; `NaN` when missing.
-    gpu_percent: AtomicU32,
+    /// Latest GPU reading. Only the two sampler threads touch it, never the render thread.
+    gpu: Mutex<GpuReading>,
+}
+
+impl Shared {
+    fn set_gpu(&self, reading: GpuReading) {
+        *self.gpu.lock().unwrap_or_else(PoisonError::into_inner) = reading;
+    }
+
+    fn gpu(&self) -> GpuReading {
+        *self.gpu.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// The running sampler. Dropping it stops and joins the thread.
@@ -183,7 +219,7 @@ impl Sampler {
             latest: Mutex::new(Arc::new(Snapshot::empty(cpu_count))),
             running: AtomicBool::new(true),
             background: AtomicBool::new(false),
-            gpu_percent: AtomicU32::new(f32::NAN.to_bits()),
+            gpu: Mutex::new(GpuReading::MISSING),
         });
         let worker = Arc::clone(&shared);
         let probe_platform = Arc::clone(&platform);
@@ -205,7 +241,7 @@ impl Sampler {
                         core.reset_timers();
                     }
                     was_background = background;
-                    core.set_gpu(f32::from_bits(worker.gpu_percent.load(Ordering::Acquire)));
+                    core.set_gpu(worker.gpu());
                     let snapshot = Arc::new(core.tick(start.elapsed()));
                     *worker.latest.lock().unwrap_or_else(PoisonError::into_inner) = snapshot;
                     std::thread::park_timeout(if background { BACKGROUND_PERIOD } else { CPU_PERIOD });
@@ -259,7 +295,7 @@ impl Drop for Sampler {
 /// While hidden it closes the counters; reopening primes fresh deltas instead of averaging the hidden time.
 /// If the counters cannot be opened the reading stays `NaN` and the thread ends.
 fn gpu_loop(shared: &Shared, platform: &dyn Platform) {
-    let missing = || shared.gpu_percent.store(f32::NAN.to_bits(), Ordering::Release);
+    let missing = || shared.set_gpu(GpuReading::MISSING);
     let mut counters = None;
     let mut opened = Instant::now();
     while shared.running.load(Ordering::Acquire) {
@@ -300,7 +336,7 @@ fn gpu_loop(shared: &Shared, platform: &dyn Platform) {
             continue;
         }
         if let Some(c) = counters.as_mut() {
-            shared.gpu_percent.store(c.sample().to_bits(), Ordering::Release);
+            shared.set_gpu(c.sample());
         }
     }
 }
@@ -425,8 +461,10 @@ mod tests {
 #[cfg(test)]
 mod gpu_tests {
     use super::*;
+    use crate::gpu::LABEL_BUSIEST;
 
-    struct NoProbe;
+    /// Knows nothing but a GPU temperature, when it has one.
+    struct NoProbe(Option<f32>);
     impl Probe for NoProbe {
         fn cpu(&mut self) -> Option<Vec<f32>> {
             None
@@ -434,21 +472,47 @@ mod gpu_tests {
         fn mem(&mut self) -> Option<(f32, f32)> {
             None
         }
+        fn hw(&mut self) -> Option<Selected> {
+            Some(Selected {
+                gpu_temp_c: self.0,
+                ..Selected::default()
+            })
+        }
     }
 
     #[test]
     fn gpu_reading_is_scaled_and_missing_is_nan() {
-        let mut core = Core::new(NoProbe, 1, None, None);
+        let mut core = Core::new(NoProbe(None), 1, None, None);
         let s = core.tick(Duration::ZERO);
         assert!(s.gpu_util.is_nan());
         assert_eq!(s.gpu_label, LABEL_PLAIN);
-        core.set_gpu(55.0);
+        core.set_gpu(GpuReading::load(55.0, LABEL_BUSIEST));
         let s = core.tick(Duration::ZERO);
         assert_eq!(s.gpu_util, 0.55);
         assert_eq!(s.gpu_label, LABEL_BUSIEST);
-        core.set_gpu(f32::NAN);
+        assert!(s.gpu_temp_c.is_nan() && s.gpu_mem_used_gib.is_nan() && s.gpu_mem_total_gib.is_nan());
+        core.set_gpu(GpuReading::MISSING);
         let s = core.tick(Duration::ZERO);
         assert!(s.gpu_util.is_nan());
         assert_eq!(s.gpu_label, LABEL_PLAIN);
+    }
+
+    #[test]
+    fn a_full_gpu_reading_fills_every_field_and_the_hardware_monitors_temperature_goes_first() {
+        let full = GpuReading {
+            percent: 12.0,
+            temp_c: 48.0,
+            mem_used_gib: 1.5,
+            mem_total_gib: 8.0,
+            label: LABEL_PLAIN,
+        };
+        let mut core = Core::new(NoProbe(None), 1, None, None);
+        core.set_gpu(full);
+        let s = core.tick(Duration::ZERO);
+        assert_eq!((s.gpu_util, s.gpu_temp_c), (0.12, 48.0));
+        assert_eq!((s.gpu_mem_used_gib, s.gpu_mem_total_gib), (1.5, 8.0));
+        let mut core = Core::new(NoProbe(Some(51.0)), 1, None, None);
+        core.set_gpu(full);
+        assert_eq!(core.tick(Duration::ZERO).gpu_temp_c, 51.0);
     }
 }

@@ -87,12 +87,14 @@ fn cpu_lines(s: &Snapshot) -> Vec<Line> {
 pub fn build(input: &Input) -> Hud {
     let s = input.snapshot;
     let t = input.topology;
+    let mut machine = format!("{} threads · {} cores", t.cpu_count, t.core_count);
+    // As in the original, the load average is there on every system that keeps one (not on Windows).
+    if let Some([one, five, fifteen]) = s.load_avg {
+        machine.push_str(&format!(" · load {one:.2} {five:.2} {fifteen:.2}"));
+    }
     let mut lines = vec![
         line(t.cpu_model.clone(), hsba(0.0, 0.0, 100.0, 92.0)),
-        line(
-            format!("{} threads · {} cores", t.cpu_count, t.core_count),
-            hsba(0.0, 0.0, 100.0, 80.0),
-        ),
+        line(machine, hsba(0.0, 0.0, 100.0, 80.0)),
     ];
     #[cfg(feature = "sensors")]
     lines.extend(cpu_lines(s));
@@ -311,6 +313,19 @@ mod tests {
         s.gpu_mem_total_gib = 8.0;
         let h = build(&input(&t, &s));
         assert_eq!(line_starting(&h, "GPU"), Some("GPU   50% · 61°C · 2.0 / 8.0 GiB"));
+    }
+
+    #[test]
+    fn the_load_average_follows_the_core_count_where_there_is_one() {
+        let t = topology();
+        let mut s = Snapshot::empty(4);
+        assert_eq!(texts(&build(&input(&t, &s)))[1], "4 threads · 2 cores");
+        // Two decimals, as `/proc/loadavg` and the original print it.
+        s.load_avg = Some([1.5, 0.734, 12.0]);
+        assert_eq!(
+            texts(&build(&input(&t, &s)))[1],
+            "4 threads · 2 cores · load 1.50 0.73 12.00"
+        );
     }
 
     #[test]

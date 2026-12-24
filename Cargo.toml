@@ -18,12 +18,14 @@ path = "src/main.rs"
 # The default build shows the original's info panel plus the GPU temperature (from the display driver: any PC, no
 # admin rights). The original reads no CPU temperature or fans on Windows.
 #
-# `sensors`: a CPU line with the mean load and the CPU temperature, and a fans line, read from HWiNFO's shared memory
-# while HWiNFO runs with "Shared Memory Support" on. Any CPU, no admin rights. `cargo build --release --features sensors`
+# `sensors`: a CPU line with the mean load and the CPU temperature, and a fans line. On Windows both are read from
+# HWiNFO's shared memory while HWiNFO runs with "Shared Memory Support" on (any CPU, no admin rights); on Linux from the
+# kernel's own sensors, with nothing to install; on macOS the temperature only. `cargo build --release --features sensors`
 sensors = []
 # `pawnio` (includes `sensors`): PawnIO as a source without HWiNFO, a starting point for your own hardware (what it
 # reads depends on the CPU and motherboard; see src/platform/windows/pawnio.rs and superio.rs). Needs PawnIO
-# installed, its module files in data\pawnio\ and the program run as administrator.
+# installed, its module files in data\pawnio\ and the program run as administrator. Windows only: elsewhere it is the
+# same as `sensors`.
 # `cargo build --release --features pawnio`
 pawnio = ["sensors"]
 
@@ -33,12 +35,32 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 pollster = "1.0.1"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system"] }
 thiserror = "2.0.21"
-tray-icon = "0.26.1"
 wgpu = "30.0.1"
 winit = "0.30.13"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_System_SystemInformation", "Win32_System_Performance", "Win32_System_Memory", "Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_Registry", "Win32_UI_Shell", "Win32_System_Com", "Win32_System_LibraryLoader", "Wdk_Graphics_Direct3D", "Win32_System_Console"] }
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = "0.26.1"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
+# On Linux the tray is a StatusNotifierItem over D-Bus, in Rust throughout: `tray-icon` would need the GTK 3 C
+# libraries, to build and to run. NVML is the library behind nvidia-smi; it is opened at run time and may be missing.
+# x11rb is what winit already talks to the X server with.
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.9", default-features = false, features = ["async-io", "blocking"] }
+nvml-wrapper = "0.13.0"
+x11rb = { version = "0.13", default-features = false, features = ["randr"] }
+
+# macOS: sysinfo also reads the temperature sensors and the GPU's load. The objc2 crates are the ones tray-icon uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSApplication", "NSResponder", "NSRunningApplication", "NSScreen", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "NSAppleEventDescriptor", "NSAppleEventManager", "NSArray", "NSGeometry"] }
+sysinfo = { version = "0.40.1", default-features = false, features = ["system", "component", "gpu"] }
 
 [lints.rust]
 unsafe_code = "deny"

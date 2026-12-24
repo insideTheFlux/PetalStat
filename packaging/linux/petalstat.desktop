@@ -1,0 +1,17 @@
+[Desktop Entry]
+Type=Application
+Name=PetalStat
+GenericName=System Monitor
+Comment=Live system monitor that draws your CPU as a flower
+Exec=petalstat
+Icon=petalstat
+Terminal=false
+Categories=System;Monitor;
+Keywords=cpu;gpu;ram;load;temperature;system;monitor;overlay;
+StartupNotify=false
+StartupWMClass=petalstat
+Actions=overlay;
+
+[Desktop Action overlay]
+Name=Show Overlay
+Exec=petalstat --overlay

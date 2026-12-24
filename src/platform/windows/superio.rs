@@ -11,6 +11,7 @@
 use super::isa_lock::IsaBusLock;
 use super::pawnio::{Session, err, module_blob};
 use crate::error::Result;
+use crate::platform::boards::fan_labels;
 use std::ffi::CStr;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -75,26 +76,6 @@ fn rpm(count: u16) -> Option<f32> {
         c => Some(RPM_PER_COUNT / f32::from(c)).filter(|&r| r <= MAX_RPM),
     }
 }
-
-/// What each input is called. CPUFANIN is the CPU fan header on every board; boards known to wire more CPU fans
-/// get their own names. Labels containing "CPU" are the ones the HUD shows.
-fn labels(board: &str) -> [&'static str; 5] {
-    BOARDS
-        .iter()
-        .find(|(name, _)| *name == board.trim())
-        .map_or(DEFAULT_LABELS, |&(_, labels)| labels)
-}
-
-/// Input names on a board nobody has mapped yet.
-const DEFAULT_LABELS: [&str; 5] = ["SYSFANIN", "CPU", "AUXFANIN0", "AUXFANIN1", "AUXFANIN2"];
-
-/// Boards whose headers have been matched to the inputs by comparing live readings with HWiNFO's on that board.
-/// ASUS SABERTOOTH X79 (2026-11-11): SYSFANIN 1137 / HWiNFO "Chassis1" 1131, CPUFANIN 2948 / "CPU" 2928, AUXFANIN0
-/// 2195 / "CPU OPT" 2191, AUXFANIN1 4963 / "Assistant" 4963 rpm (the TUF assistant fan header). AUXFANIN2 is unconnected.
-const BOARDS: [(&str, [&str; 5]); 1] = [(
-    "SABERTOOTH X79",
-    ["Chassis1", "CPU", "CPU OPT", "Assistant", "AUXFANIN2"],
-)];
 
 /// The motherboard's product name as the firmware reports it, e.g. "SABERTOOTH X79".
 fn board_name() -> String {
@@ -206,7 +187,7 @@ impl Nct6776Fans {
                         lock,
                         index_port: base + INDEX_OFFSET,
                         data_port: base + DATA_OFFSET,
-                        labels: labels(&board_name()),
+                        labels: fan_labels(&board_name()),
                         last: Vec::new(),
                     }));
                 }
@@ -292,26 +273,6 @@ mod tests {
         assert_eq!(rpm(COUNT_STOPPED), Some(0.0), "stopped or unplugged");
         assert_eq!(rpm(0), None);
         assert_eq!(rpm(10), None, "135 000 RPM is a misread");
-    }
-
-    #[test]
-    fn cpufanin_is_the_cpu_fan_on_any_board() {
-        assert_eq!(labels("UNKNOWN BOARD")[1], "CPU");
-        assert_eq!(labels("")[1], "CPU");
-    }
-
-    #[test]
-    fn the_sabertooth_x79_names_its_cpu_opt_header() {
-        let names = labels(" SABERTOOTH X79 ");
-        assert_eq!(names[1], "CPU");
-        assert_eq!(names[2], "CPU OPT");
-        assert_eq!(names[0], "Chassis1");
-        assert_eq!(names[3], "Assistant");
-        assert_eq!(
-            labels("SABERTOOTH X79 R2.0")[2],
-            "AUXFANIN0",
-            "only the exact board"
-        );
     }
 
     #[test]

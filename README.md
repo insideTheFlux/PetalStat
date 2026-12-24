@@ -1,17 +1,35 @@
 # PetalStat
 
 PetalStat is a Rust port of [CPU Bloom](https://github.com/dgcarr/cpu-bloom) by David Carr: a live system monitor
-that draws your CPU as a glowing flower. Windows first; macOS and Linux later.
+that draws your CPU as a glowing flower. For Windows, Linux and macOS (Apple silicon and Intel).
 
 | | Bloom | Ridge | Lotus | Plumeria |
 |---|---|---|---|---|
 | **Standard build** | <img src="docs/images/petalstat-bloom.png" width="300" alt="Bloom: one petal per CPU thread around a core orb, the info panel with CPU model, threads, RAM and GPU"> | <img src="docs/images/petalstat-ridge.png" width="300" alt="Ridge: a 3D landscape with one mountain ridge per thread, the same info panel"> | <img src="docs/images/petalstat-lotus.png" width="300" alt="Lotus: a pink lotus half open on a black background, the same info panel"> | <img src="docs/images/petalstat-plumeria.png" width="300" alt="Plumeria: a white frangipani with a yellow throat on a black background, the same info panel"> |
 | **With HWiNFO** | <img src="docs/images/petalstat-sensors-bloom.png" width="300" alt="Bloom with HWiNFO running: the panel adds CPU load with temperature, and a Fans line; the orb shows 30 degrees"> | <img src="docs/images/petalstat-sensors-ridge.png" width="300" alt="Ridge with HWiNFO running: the panel adds CPU temperature and fan speeds"> | <img src="docs/images/petalstat-sensors-lotus.png" width="300" alt="Lotus with HWiNFO running: the panel adds CPU temperature and fans, and the light follows the CPU temperature"> | <img src="docs/images/petalstat-sensors-plumeria.png" width="300" alt="Plumeria with HWiNFO running: the panel adds CPU temperature and fans, and the light follows the CPU temperature"> |
 
-*Top row: the standard build, no extra hardware access. Bottom row: the `petalstat-sensors` build with HWiNFO's shared memory on, which adds CPU temperature and fan speeds.*
+*Top row: the standard build, no extra hardware access. Bottom row: the `petalstat-sensors` build with HWiNFO's shared memory on, which adds CPU temperature and fan speeds. All on Windows.*
 
-Windows 11 only for now. The release zip is not code-signed, so Windows SmartScreen shows "Run anyway" and Smart App
-Control may block it; build from source if you prefer.
+| System | State |
+|---|---|
+| **Windows** | Developed and tested on Windows 11. |
+| **Linux** | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
+| **macOS** 12 or newer | New, and **not yet tried on a real Mac**: it is built for Apple silicon and Intel, and the release workflow runs the tests on both. |
+
+## Installing
+
+Version 0.2.0 has a zip for Windows only; later [releases](https://github.com/insideTheFlux/PetalStat/releases) have an
+archive for each system. None of them is signed with a developer's certificate, hence the warnings below; build from
+source if you prefer.
+
+- **Windows:** unpack the `windows-x64` zip and start `petalstat.exe`. Windows SmartScreen shows "Run anyway", and Smart
+  App Control may block it.
+- **Linux** (64-bit Intel or AMD, glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12): unpack the `linux-x86_64`
+  archive. `./petalstat` runs from that folder as it is; `./install.sh` puts it in the application menu, for you alone
+  and without root (`./install.sh --help` has the rest: for every account, with the sensors build, removing it).
+  With a glibc older than 2.39 a terminal shows a line about a "weak version" at the start, which is harmless.
+- **macOS:** unpack the `macos-universal` zip and drag PetalStat into the Applications folder. It is not notarised by
+  Apple, so the first start is refused; then click "Open Anyway" in System Settings > Privacy & Security.
 
 ## What it shows
 
@@ -37,25 +55,35 @@ cargo run --release -- --start-minimized  # start in the tray
 cargo run --release -- --list-themes
 ```
 
-The exe is a windowed program: no console window opens beside it. Started from a terminal it prints there
+On Windows the exe is a windowed program: no console window opens beside it. Started from a terminal it prints there
 (`--list-themes`, error messages); PowerShell does not wait for windowed programs, so its prompt may come back first.
 
-Developed and tested on Windows 11 only. The info panel shows what the original shows on Windows, plus the GPU
-temperature, which comes from the display driver as in Task Manager (any PC, nothing to install, no admin rights).
-Like the original, it reads no CPU temperature or fans.
+The info panel shows what the original shows, plus the GPU temperature. The readings come from the system itself, with
+nothing to install and no admin rights:
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| **GPU** | From the display driver, as in Task Manager: load and temperature. | NVIDIA and AMD cards: load, temperature and memory, from the driver. Others, such as Intel's: the load your own programs put on it. | The load, and the temperature where the Mac has a sensor for it. |
+| **CPU temperature** (colours Bloom's orb, lights Lotus and Plumeria) | None, as in the original. The `sensors` build has it. | The kernel's own sensors (`coretemp`, `k10temp` and the like). | The Mac's own sensors. |
+| **Load average** | Windows has none. | Yes. | Yes. |
 
 <img src="docs/images/info-panels.png" width="448" alt="Two info panels. Top, the standard build: CPU model, 24 threads and 12 cores, RAM, and the GPU line with load and temperature. Bottom, the sensors build with HWiNFO running: the same plus a CPU line with load and temperature (11 %, 30 °C) and a Fans line (CPU 2960, CPU OPT 2202 RPM)">
 
-Top: the standard build. Bottom: the `sensors` build while HWiNFO runs, with the CPU line and the fans line.
+Top: the standard build. Bottom: the `sensors` build on Windows while HWiNFO runs, with the CPU line and the fans line.
 
 Builds:
 
-- `cargo build --release` is the standard build above (`petalstat.exe` in the release zip).
-- `cargo build --release --features sensors` adds a CPU line (mean load and CPU temperature) and a fans line, read
-  from [HWiNFO](https://www.hwinfo.com) while it runs with "Shared Memory Support" on (without it the lines leave the
-  readings out). Any CPU, no admin rights. The release zip has it as `petalstat-sensors.exe`.
-- `cargo build --release --features pawnio` adds that, plus [PawnIO](https://pawnio.eu) as a way to read the CPU
-  temperature and fans without HWiNFO. Treat it as a starting point for your own hardware: what it reads depends on
+- `cargo build --release` is the standard build above (`petalstat` in the release archives).
+- `cargo build --release --features sensors` adds a CPU line (mean load and CPU temperature) and a fans line. The
+  Windows and Linux archives have it as `petalstat-sensors`.
+  - On Windows both are read from [HWiNFO](https://www.hwinfo.com) while it runs with "Shared Memory Support" on
+    (without it the lines leave the readings out). Any CPU, no admin rights.
+  - On Linux they come from the kernel. Laptops usually report their fans at once; most desktop boards need the driver of
+    their monitoring chip loaded first, such as `sudo modprobe nct6775` for many ASUS boards (`sensors-detect` from
+    lm-sensors finds the right one).
+  - On macOS there is the CPU line only: the fans are not read.
+- `cargo build --release --features pawnio` (Windows) adds that, plus [PawnIO](https://pawnio.eu) as a way to read the
+  CPU temperature and fans without HWiNFO. Treat it as a starting point for your own hardware: what it reads depends on
   your CPU and motherboard, and you may need to add support for yours (`src/platform/windows/pawnio.rs` for the CPU,
   `src/platform/windows/superio.rs` for the fan chip). It needs PawnIO installed, PetalStat run as administrator, and
   the signed module files the code loads, from
@@ -70,27 +98,46 @@ Overlay: drag to move, scroll to resize.
 
 ### Menu, tray and the rest
 
-A **Menu** button (top right) lists themes and has a Preferences page (Start with Windows, Always on top), Minimize to
-tray and Quit; a grip in the bottom right corner resizes the window. The tray icon has the same actions and brings the
-window back with a click. Its **Show Overlay** swaps the window for the overlay, as the original's tray does: the window
-waits in the tray, and bringing it back closes that overlay. One overlay runs at a time. Minimising sends the window to
-the tray. Starting a second copy shows the first instead of
-opening another. Screenshots are saved as `Pictures\PetalStat\petalstat-YYYYMMDD-HHMMSS.png`.
+A **Menu** button (top right) lists themes and has a Preferences page (Start with Windows, or Start at login elsewhere,
+and Always on top), Minimize to tray and Quit; a grip in the bottom right corner resizes the window. The tray icon (on
+macOS it is in the menu bar) has the same actions. A click on it brings the window back; on GNOME that takes a double
+click, and on macOS a click opens the menu. Its **Show Overlay** swaps the window for the overlay, as the original's tray
+does: the window waits in the tray, and bringing it back closes that overlay. One overlay runs at a time. On Windows,
+minimising sends the window to the tray too. Starting a second copy shows the first instead of opening another.
+Screenshots are saved as `petalstat-YYYYMMDD-HHMMSS.png` in the folder `PetalStat` in your Pictures folder.
 
-### Files it writes (`%APPDATA%\PetalStat\`)
+### Windows and tray on Linux
 
-`settings.properties` (theme, always on top, same keys as the original), `window.properties` (window size) and
-`overlay.properties` (overlay position and size). The program also adds a `PetalStat` value to
-`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, but only when you switch on "Start with Windows".
+PetalStat opens an X11 window, on a Wayland desktop too (through XWayland): a program cannot hide or place a window of
+Wayland's own, nor keep it on top. Where there is no X server it opens a Wayland window. Then there is no tray icon,
+"Always on top" does nothing, and the desktop decides where the overlay goes.
+
+KDE, Xfce, Cinnamon and Ubuntu's GNOME show the tray icon. A plain GNOME needs the extension "AppIndicator and
+KStatusNotifierItem Support" for it. Without a tray, minimising works as for any other window.
+
+It draws with Vulkan, or with OpenGL where there is no Vulkan. (OpenGL works with the Mesa drivers, not with NVIDIA's.)
+
+### Files it writes
+
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| **Settings** | `%APPDATA%\PetalStat\` | `~/.config/petalstat/` | `~/Library/Application Support/PetalStat/` |
+| **Start at login**, only while it is switched on | the value `PetalStat` under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` | `~/.config/autostart/petalstat.desktop` | `~/Library/LaunchAgents/io.github.insidetheflux.petalstat.plist` |
+
+The settings are `settings.properties` (theme, always on top, same keys as the original), `window.properties` (window
+size) and `overlay.properties` (overlay position and size). So that a second copy finds the first, there are also small
+`petalstat-*.lock` and `.sock` files: on Linux in `$XDG_RUNTIME_DIR`, which is emptied when you log out, on macOS in the
+settings folder.
 
 On its first start PetalStat copies those three files once from `%APPDATA%\CPU Bloom\` (the folder used before the
-rename, and also the original's), if they are there. That folder is left as it is, and so is any `CPU Bloom` value
-under `Run`, which may belong to the original.
+rename, and also the original's), or on Linux from the original's `~/.config/cpu-bloom/`, if they are there. That folder
+is left as it is, and so is any `CPU Bloom` value under `Run`, which may belong to the original.
 
 ### Frames (Lotus and Plumeria)
 
-The Lotus frames are `data\lotus\{dim,bright}\lotus_NNN.jpg` (241 per light level, 1920x1080). They are looked for in
-`CPU_BLOOM_DATA`, next to the exe, in the folders above the exe (a development build), and in the working directory.
+The Lotus frames are `data/lotus/{dim,bright}/lotus_NNN.jpg` (241 per light level, 1920x1080). They are looked for in
+`CPU_BLOOM_DATA`, next to the program, where an installed copy has them (`share/petalstat/data` on Linux, inside the app
+on macOS), in the folders above the program (a development build), and in the working directory.
 Without them those themes say so and Bloom and Ridge work as usual. The frames are committed in this repository (`data/lotus`, `data/plumeria`).
 
 ## Building and testing
@@ -101,15 +148,29 @@ cargo test                                # CPU only, no window, no real GPU (th
 cargo clippy --all-targets -- -D warnings
 ```
 
-The release zip comes from `scripts\release.ps1` (run it with
+It takes [Rust](https://rustup.rs) 1.95 or newer and, on Linux, a C compiler to link with (`gcc`), but no development
+packages: the graphics and window libraries are opened while the program runs.
+
+The release zip for Windows comes from `scripts\release.ps1` (run it with
 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\release.ps1`). It refuses uncommitted changes, runs the
 checks above for both builds, checks that `THIRD-PARTY-NOTICES.txt` is current, builds `petalstat.exe` and
 `petalstat-sensors.exe` in `target\dist`, and writes `dist\petalstat-<version>-windows-x64.zip` (the exes, a short
 README.txt, the licences, the Rust standard library's notices and SHA256SUMS.txt) with its checksum beside it.
 `-BasicOnly` leaves out the sensors exe. The Lotus and Plumeria frames (`data/lotus`, `data/plumeria`) always ship in the zip. The `pawnio` build is never shipped. Nothing is signed or uploaded.
 
+`scripts/release.sh` does the same on Linux and macOS, for the system it runs on. On Linux it writes
+`dist/petalstat-<version>-linux-x86_64.tar.gz` with both programs, the icons and `install.sh`. They run only where the C
+library is about as new as on the system they were built on: build on Ubuntu 24.04 for glibc 2.35 and newer
+(`--max-glibc=2.35` checks it). On macOS it writes `dist/petalstat-<version>-macos-universal.zip` with one PetalStat.app
+for both processors (`rustup target add aarch64-apple-darwin x86_64-apple-darwin` first).
+
+Pushing a tag such as `v0.3.0` makes GitHub build all three (`.github/workflows/release.yml`) and collect them in one
+draft release; the tag must match the version in `Cargo.toml`.
+
 Non-test code never panics (`unwrap`, `expect` and `panic!` are denied by lint); a missing sensor is `NaN`/"n/a",
-never zero. The only `unsafe` code is in `src/platform/windows/`, each block with a `// SAFETY:` comment.
+never zero. The only `unsafe` code is in `src/platform/`: in `windows/`, `unix/clock.rs`, `linux/display.rs` and
+`macos/app.rs`, each block with a `// SAFETY:` comment. How the systems differ is described in `src/platform/mod.rs`
+(readings, folders, start at login), `src/host/desktop/mod.rs` (windows) and `src/host/tray/mod.rs`.
 
 Test hooks (environment variables), for looking at the result without touching the desktop:
 
@@ -126,17 +187,20 @@ Test hooks (environment variables), for looking at the result without touching t
 | `CPU_BLOOM_GPU_REPORT=1` | On exit, print what the GPU memory allocator holds (blocks, allocations by name). |
 | `CPU_BLOOM_GPU_TIMING=1` | On exit, print the average GPU time of each render pass (needs timestamp queries on the adapter). |
 | `CPU_BLOOM_MSAA=1\|2\|4` | Edge smoothing samples (default 4, as the original); fewer use less GPU memory. |
-| `CPU_BLOOM_BACKEND=vulkan\|dx12\|gl\|all` | Force one graphics backend (default: Vulkan first, then the others). |
+| `CPU_BLOOM_BACKEND=vulkan\|dx12\|metal\|gl\|all` | Force one graphics backend (default: Vulkan first, on macOS Metal, then the others). |
+| `CPU_BLOOM_WINDOWING=x11\|wayland` | Linux: force one kind of window (default: X11 where there is an X server). |
 
 ## Credit and licence
 
 The design, themes and artwork come from CPU Bloom, Copyright (c) 2026 David Carr, MIT licence. This port keeps that
 notice (`LICENSE`, `NOTICE`). The port's own code is also MIT. The user interface font is Ubuntu Sans under the
 Ubuntu Font Licence 1.0 (`assets/fonts/`). The program icon is drawn by this project's own code (`src/icon.rs`).
-The libraries used (wgpu, winit, glyphon, sysinfo, image, the `windows` crate, tray-icon, winresource and their
-dependencies) are under permissive licences: MIT, Apache-2.0, Zlib, ISC, or a choice that includes one of those
-(audited 2026-11-11; no GPL, LGPL or AGPL code). `self_cell` offers Apache-2.0 or GPL-2.0 and is used under Apache-2.0.
-`THIRD-PARTY-NOTICES.txt` holds the copyright and licence texts of every library in the Windows exe, the font and the
-Rust standard library; `scripts/third-party-notices.ps1` regenerates it when the dependencies change.
+The libraries used (wgpu, winit, glyphon, sysinfo, image; the `windows` crate, tray-icon and winresource on Windows;
+ksni, x11rb and nvml-wrapper on Linux; tray-icon and the objc2 crates on macOS; and their dependencies) are under
+permissive licences: MIT, Apache-2.0, BSD, Zlib, ISC, Unicode-3.0, the Unlicense, or a choice that includes one of those
+(audited 2026-12-24; no GPL, LGPL or AGPL code). `self_cell` offers Apache-2.0 or GPL-2.0 and is used under Apache-2.0.
+`THIRD-PARTY-NOTICES.txt` holds the copyright and licence texts of every library in the programs for the three systems,
+the font and the Rust standard library; `scripts/third-party-notices.ps1` regenerates it when the dependencies change
+(it runs in PowerShell 7 on Linux and macOS too).
 
 The name "CPU Bloom" belongs to the original project; this port is called PetalStat.

@@ -259,20 +259,81 @@ mod tests {
     }
 }
 
+fn png(rgba: &[u8], size: u32) -> Result<Vec<u8>, String> {
+    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png)
+        .write_image(rgba, size, size, ExtendedColorType::Rgba8)
+        .map_err(|e| format!("png: {e}"))?;
+    Ok(png)
+}
+
+/// The flower as a PNG file, for the icon themes of the Linux desktops.
+pub fn png_bytes(size: u32) -> Result<Vec<u8>, String> {
+    png(&flower_rgba(size), size)
+}
+
+/// The images of an `.icns` file: the type, and the side in pixels. Images for high-resolution screens have types of
+/// their own, so some sizes are in it twice.
+const ICNS: [(&[u8; 4], u32); 8] = [
+    (b"ic11", 32),
+    (b"ic12", 64),
+    (b"ic07", 128),
+    (b"ic13", 256),
+    (b"ic08", 256),
+    (b"ic14", 512),
+    (b"ic09", 512),
+    (b"ic10", 1024),
+];
+
+/// A macOS `.icns` file holding the flower. It fills seven eighths of the image, about what Apple's own round icons
+/// do: next to them it would look too big otherwise.
+pub fn icns_bytes() -> Result<Vec<u8>, String> {
+    icns(&ICNS)
+}
+
+fn icns(kinds: &[(&[u8; 4], u32)]) -> Result<Vec<u8>, String> {
+    let mut images = Vec::new();
+    for &(kind, size) in kinds {
+        let png = png(&with_margin(size, size / 16), size)?;
+        let length = u32::try_from(png.len() + 8).map_err(|_| String::from("icon too large"))?;
+        images.extend_from_slice(kind);
+        images.extend_from_slice(&length.to_be_bytes());
+        images.extend_from_slice(&png);
+    }
+    let length = u32::try_from(images.len() + 8).map_err(|_| String::from("icon too large"))?;
+    let mut out = Vec::from(b"icns");
+    out.extend_from_slice(&length.to_be_bytes());
+    out.extend_from_slice(&images);
+    Ok(out)
+}
+
+/// The flower in the middle of a transparent image, with this many pixels free on every side.
+fn with_margin(size: u32, margin: u32) -> Vec<u8> {
+    let inner = size.saturating_sub(2 * margin).max(1);
+    let row = size as usize * 4;
+    let mut out = vec![0; row * size as usize];
+    let rows = out.chunks_exact_mut(row).skip(margin as usize);
+    for (to, from) in rows.zip(flower_rgba(inner).chunks_exact(inner as usize * 4)) {
+        if let Some(to) = to
+            .get_mut(margin as usize * 4..)
+            .and_then(|to| to.get_mut(..from.len()))
+        {
+            to.copy_from_slice(from);
+        }
+    }
+    out
+}
+
 /// A Windows `.ico` file holding the flower at each of `sizes` (pixels, 1..=256) as PNG images, which every
 /// Windows since Vista reads. Used to give `petalstat.exe` its icon in Explorer.
 pub fn ico_bytes(sizes: &[u32]) -> Result<Vec<u8>, String> {
-    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
     let mut pngs: Vec<(u32, Vec<u8>)> = Vec::new();
     for &size in sizes {
         if !(1..=256).contains(&size) {
             return Err(format!("icon size {size} is not between 1 and 256"));
         }
-        let mut png = Vec::new();
-        PngEncoder::new(&mut png)
-            .write_image(&flower_rgba(size), size, size, ExtendedColorType::Rgba8)
-            .map_err(|e| format!("png: {e}"))?;
-        pngs.push((size, png));
+        pngs.push((size, png_bytes(size)?));
     }
     let count = u16::try_from(pngs.len()).map_err(|_| String::from("too many icon sizes"))?;
     let mut out = Vec::new();
@@ -308,6 +369,34 @@ pub fn ico_bytes(sizes: &[u32]) -> Result<Vec<u8>, String> {
 mod ico_tests {
     use super::*;
 
+    const PNG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+    #[test]
+    fn the_icns_file_holds_a_png_of_the_right_size_for_every_type() {
+        // The small ones do; the big ones take long to draw in a test build.
+        let kinds = &ICNS[..3];
+        let icns = icns(kinds).unwrap();
+        let number = |at: usize| u32::from_be_bytes(icns[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&icns[..4], number(4)), (&b"icns"[..], icns.len()));
+        let mut at = 8;
+        for &(kind, size) in kinds {
+            assert_eq!(&icns[at..at + 4], kind);
+            let png = &icns[at + 8..at + number(at + 4)];
+            assert_eq!(png[..8], PNG, "{size}");
+            let image = image::load_from_memory(png).unwrap().into_rgba8();
+            assert_eq!(image.dimensions(), (size, size));
+            // Nothing in the margin, and the flower's white centre in the middle.
+            assert!((0..size).all(|i| image.get_pixel(i, size / 16 - 1).0[3] == 0));
+            assert!(image.get_pixel(size / 2, size / 2).0.iter().all(|c| *c > 225));
+            let left = (0..size)
+                .find(|x| image.get_pixel(*x, size / 2).0[3] > 127)
+                .unwrap();
+            assert!((size / 16..size / 8).contains(&left), "{size}: begins at {left}");
+            at += number(at + 4);
+        }
+        assert_eq!(at, icns.len());
+    }
+
     #[test]
     fn the_ico_file_has_a_valid_directory_and_png_images() {
         let ico = ico_bytes(&[16, 32, 256]).unwrap();
@@ -319,11 +408,7 @@ mod ico_tests {
             let at = 6 + entry * 16;
             let len = u32::from_le_bytes([ico[at + 8], ico[at + 9], ico[at + 10], ico[at + 11]]) as usize;
             let off = u32::from_le_bytes([ico[at + 12], ico[at + 13], ico[at + 14], ico[at + 15]]) as usize;
-            assert_eq!(
-                &ico[off..off + 8],
-                [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a],
-                "entry {entry}"
-            );
+            assert_eq!(&ico[off..off + 8], PNG, "entry {entry}");
             assert!(off + len <= ico.len());
         }
         assert!(ico_bytes(&[0]).is_err() && ico_bytes(&[300]).is_err());

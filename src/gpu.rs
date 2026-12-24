@@ -1,20 +1,57 @@
-//! GPU load, ported from `WindowsGpuCounters.java`: Windows reports one counter per process and engine;
-//! sum the processes on each physical engine and take the busiest engine. Missing is `NaN`, never idle.
+//! GPU readings. What a platform reports is a [`GpuReading`]; missing is `NaN`, never idle.
+//!
+//! The rules for Windows, ported from `WindowsGpuCounters.java`, are here too, as they are pure: Windows reports one
+//! counter per process and engine; sum the processes on each physical engine and take the busiest engine.
 
 use std::collections::HashMap;
 
-/// HUD label when the PDH reading is live.
+/// HUD label for a reading that is the busiest engine's load (Windows).
 pub const LABEL_BUSIEST: &str = "GPU (busiest engine)";
-/// HUD label when there is no reading.
+/// HUD label for a reading of the GPU as a whole (Linux, macOS), and when there is no reading.
 pub const LABEL_PLAIN: &str = "GPU";
 
-/// A source of GPU load. Created, used and dropped on the GPU sampler thread.
-pub trait GpuCounters {
-    /// Busiest engine's utilisation in percent `0..=100`, or `NaN` when unavailable.
-    fn sample(&mut self) -> f32;
+/// One reading of the GPU. A value the source does not know is `NaN`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GpuReading {
+    /// Utilisation in percent, `0..=100`.
+    pub percent: f32,
+    /// Temperature in °C.
+    pub temp_c: f32,
+    /// Memory in use, GiB.
+    pub mem_used_gib: f32,
+    /// Memory in total, GiB.
+    pub mem_total_gib: f32,
+    /// What the HUD calls it: [`LABEL_BUSIEST`] or [`LABEL_PLAIN`].
+    pub label: &'static str,
 }
 
-/// Splits `pid_<n>_luid_0x<hex>_0x<hex>_phys_<n>_eng_<n>_engtype_<name>` into its engine key
+impl GpuReading {
+    /// No reading at all.
+    pub const MISSING: Self = Self {
+        percent: f32::NAN,
+        temp_c: f32::NAN,
+        mem_used_gib: f32::NAN,
+        mem_total_gib: f32::NAN,
+        label: LABEL_PLAIN,
+    };
+
+    /// A reading of the load alone.
+    pub fn load(percent: f32, label: &'static str) -> Self {
+        Self {
+            percent,
+            label,
+            ..Self::MISSING
+        }
+    }
+}
+
+/// A source of GPU readings. Created, used and dropped on the GPU sampler thread.
+pub trait GpuCounters {
+    /// The GPU now. Values that are unavailable are `NaN`.
+    fn sample(&mut self) -> GpuReading;
+}
+
+/// Splits `pid_<n>_luid_0x<hex>_0x<hex>_phys_<n>_eng_<n>_engtype_<name>` (Windows) into its engine key
 /// (`luid_..._phys_<n>/<eng>`, lower case). `None` when the name has another shape.
 fn engine_key(instance: &str) -> Option<String> {
     let name = instance.to_ascii_lowercase();

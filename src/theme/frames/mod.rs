@@ -14,9 +14,21 @@ const LEVELS: [&str; 2] = ["dim", "bright"];
 /// in a source checkout to find the checkout's `data/`.
 const PARENT_LEVELS: usize = 4;
 
+/// Where an installed copy keeps the data, seen from the folder above the program's: `/usr/bin/petalstat` has it in
+/// `/usr/share/petalstat`, and `PetalStat.app/Contents/MacOS/petalstat` in `Contents/Resources`. On Windows it is
+/// always next to the program.
+const INSTALLED: Option<&str> = if cfg!(windows) {
+    None
+} else if cfg!(target_os = "macos") {
+    Some("Resources/data")
+} else {
+    Some("share/petalstat/data")
+};
+
 /// Folders that may hold `data/`, in the order they are tried: `CPU_BLOOM_DATA` when set, next to the
-/// executable, in the folders above it (a development build), then the working directory. Starting the app from
-/// another folder (a tray click, a second launch, the Start with Windows entry) therefore still finds the frames.
+/// executable, where an installed copy has it, in the folders above it (a development build), then the working
+/// directory. Starting the app from another folder (a tray click, a second launch, the start at login) therefore
+/// still finds the frames.
 pub fn data_roots() -> Vec<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
@@ -40,6 +52,10 @@ fn roots_from(env: Option<PathBuf>, exe_dir: Option<&Path>, cwd: Option<&Path>) 
         add(dir);
     }
     if let Some(exe_dir) = exe_dir {
+        add(exe_dir.join("data"));
+        if let (Some(above), Some(installed)) = (exe_dir.parent(), INSTALLED) {
+            add(above.join(installed));
+        }
         for folder in exe_dir.ancestors().take(PARENT_LEVELS + 1) {
             add(folder.join("data"));
         }
@@ -121,6 +137,51 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn the_search_list_covers_the_environment_the_exe_its_parents_and_the_working_directory() {
+        let exe = Path::new("/src/petalstat/target/release");
+        let installed = Path::new("/src/petalstat/target").join(INSTALLED.unwrap());
+        let roots = roots_from(
+            Some("/mnt/frames".into()),
+            Some(exe),
+            Some(Path::new("/elsewhere")),
+        );
+        assert_eq!(
+            roots,
+            [
+                Path::new("/mnt/frames"),
+                Path::new("/src/petalstat/target/release/data"),
+                &installed,
+                Path::new("/src/petalstat/target/data"),
+                Path::new("/src/petalstat/data"),
+                Path::new("/src/data"),
+                Path::new("/data"),
+                Path::new("/elsewhere/data"),
+            ]
+        );
+        // An empty variable is ignored, and a working directory that is already listed is not repeated.
+        let again = roots_from(Some("".into()), Some(exe), Some(Path::new("/src/petalstat")));
+        assert_eq!(again.len(), roots.len() - 2);
+        assert!(roots_from(None, None, None).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_installed_copy_finds_its_data() {
+        let roots = roots_from(None, Some(Path::new("/usr/bin")), None);
+        assert!(roots.contains(&PathBuf::from("/usr/share/petalstat/data")));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_app_bundle_finds_its_data() {
+        let app = Path::new("/Applications/PetalStat.app/Contents");
+        let roots = roots_from(None, Some(&app.join("MacOS")), None);
+        assert!(roots.contains(&app.join("Resources/data")));
+    }
+
+    #[cfg(windows)]
     #[test]
     fn the_search_list_covers_the_environment_the_exe_its_parents_and_the_working_directory() {
         let exe = Path::new("C:\\src\\cpu-bloom-rs\\target\\release");

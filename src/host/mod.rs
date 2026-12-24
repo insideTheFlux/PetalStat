@@ -7,6 +7,7 @@ use crate::render::{self, Renderer, Target};
 use crate::session::Session;
 use crate::settings::{Settings, Store};
 use crate::theme;
+use desktop::Desktop;
 use menu::{Action, Menu};
 use shell::Shell;
 use std::sync::Arc;
@@ -15,10 +16,11 @@ use tray::{Tray, UserEvent};
 use watcher::Watcher;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Window, WindowId, WindowLevel};
 
+mod desktop;
 mod menu;
 mod shell;
 mod tray;
@@ -28,6 +30,10 @@ pub use crate::color::{BACKGROUND_SRGB, hsb_to_rgb};
 
 /// The fps figure is refreshed this often.
 const FPS_WINDOW: Duration = Duration::from_millis(500);
+/// While there is nothing to draw, the event loop wakes up this often for the settings file and the like.
+const IDLE_WAIT: Duration = Duration::from_millis(250);
+/// A start in the tray waits this long for the tray: at login, a Linux desktop may bring it up after the app.
+const TRAY_PATIENCE: Duration = Duration::from_secs(10);
 
 /// Runs the window until it is closed (or `CPU_BLOOM_EXIT_AFTER` seconds pass: a smoke-run guard).
 /// Returns a message on failure; the caller prints it. Never panics.
@@ -52,8 +58,7 @@ pub fn run(options: &Options) -> Result<(), String> {
             None
         }
     };
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
+    let event_loop = desktop::event_loop(options.overlay, options.start_minimized)
         .map_err(|e| format!("event loop: {e}"))?;
     let proxy = event_loop.create_proxy();
     crate::timing::mark("event loop created");
@@ -127,7 +132,10 @@ pub fn run(options: &Options) -> Result<(), String> {
             .name("fonts".into())
             .spawn(crate::text::Fonts::new)
             .ok(),
-        hidden_in_tray: false,
+        desktop: None,
+        unseen: Unseen::default(),
+        resting: false,
+        tray_awaited: None,
         overlay: None,
         screenshot_pending: false,
         startup: if options.overlay {
@@ -135,7 +143,6 @@ pub fn run(options: &Options) -> Result<(), String> {
         } else {
             platform::current().startup_enabled().ok()
         },
-        hidden: false,
         gfx: None,
         error: None,
     };
@@ -168,6 +175,23 @@ struct Ui<'a> {
     cursor: Option<(f32, f32)>,
 }
 
+/// Why the window cannot be seen: then nothing is drawn, and the sampler slows down.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct Unseen {
+    /// Hidden; only the tray icon is left.
+    in_tray: bool,
+    /// Minimised, or on a workspace that is not shown.
+    minimised: bool,
+    /// Behind other windows.
+    covered: bool,
+}
+
+impl Unseen {
+    fn any(self) -> bool {
+        self.in_tray || self.minimised || self.covered
+    }
+}
+
 struct Gfx {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
@@ -177,13 +201,25 @@ struct Gfx {
     renderer: Renderer,
 }
 
+/// How the frames get to the display.
+fn present_mode(asked_for_frames: bool, supported: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    // Where the desktop asks for each frame, that is all the waiting there has to be. A driver that waits for the
+    // display as well can miss every other refresh: 30 frames a second with NVIDIA's under GNOME.
+    if asked_for_frames && supported.contains(&wgpu::PresentMode::Mailbox) {
+        return wgpu::PresentMode::Mailbox;
+    }
+    // Wait for the display's refresh, as the original does. wgpu's default takes the first mode the driver
+    // lists, which for DirectX 12 here was not one that waits: hundreds of frames a second for the same picture.
+    // Fifo is the one mode every backend supports.
+    wgpu::PresentMode::Fifo
+}
+
 impl Gfx {
-    /// Opens the graphics: Vulkan first (the quickest to start), then DirectX 12, then everything, until one works.
-    /// `CPU_BLOOM_BACKEND` names a single choice instead.
+    /// Opens the graphics with the first of [`backend_attempts`] that works.
     fn new(window: Arc<Window>, mut fonts: Option<crate::text::Fonts>) -> Result<Self, String> {
         let mut last = String::from("no graphics backend");
-        for backends in backend_attempts() {
-            match Self::open(&window, backends, &mut fonts) {
+        for attempt in backend_attempts() {
+            match Self::open(&window, attempt, &mut fonts) {
                 Ok(gfx) => return Ok(gfx),
                 Err(e) => last = e,
             }
@@ -193,11 +229,16 @@ impl Gfx {
 
     fn open(
         window: &Arc<Window>,
-        backends: wgpu::Backends,
+        attempt: Attempt,
         fonts: &mut Option<crate::text::Fonts>,
     ) -> Result<Self, String> {
-        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = backends;
+        // On Linux, OpenGL has to know the display server from the start.
+        let mut descriptor = if cfg!(target_os = "linux") {
+            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(Arc::clone(window)))
+        } else {
+            wgpu::InstanceDescriptor::new_without_display_handle()
+        };
+        descriptor.backends = attempt.backends;
         let instance = wgpu::Instance::new(descriptor);
         let surface = instance
             .create_surface(window.clone())
@@ -208,6 +249,9 @@ impl Gfx {
             ..Default::default()
         }))
         .map_err(|e| format!("no graphics adapter: {e}"))?;
+        if !attempt.software && adapter.get_info().device_type == wgpu::DeviceType::Cpu {
+            return Err(String::from("no graphics adapter but the processor"));
+        }
         let (device, queue) =
             pollster::block_on(adapter.request_device(&render::device_descriptor(&adapter)))
                 .map_err(|e| format!("device: {e}"))?;
@@ -227,10 +271,7 @@ impl Gfx {
         if let Some(f) = caps.formats.iter().copied().find(|f| !f.is_srgb()) {
             config.format = f;
         }
-        // Wait for the display's refresh, as the original does. wgpu's default takes the first mode the driver
-        // lists, which for DirectX 12 here was not one that waits: hundreds of frames a second for the same picture.
-        // Fifo is the one mode every backend supports.
-        config.present_mode = wgpu::PresentMode::Fifo;
+        config.present_mode = present_mode(desktop::asks_for_frames(), &caps.present_modes);
         surface.configure(&device, &config);
         crate::timing::mark("surface configure() returned");
         let samples = render::sample_count(&adapter, config.format);
@@ -330,17 +371,20 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     /// Loading the fonts takes about 0.1 s, so it runs beside the graphics start-up.
     fonts_job: Option<std::thread::JoinHandle<crate::text::Fonts>>,
-    /// The window is hidden to the tray (not just minimised).
-    hidden_in_tray: bool,
+    /// What this window system needs besides winit; there as soon as the window is.
+    desktop: Option<Desktop>,
+    unseen: Unseen,
+    /// The sampler and the theme rest because the window cannot be seen.
+    resting: bool,
+    /// The app was started in the tray and waits, hidden, until the tray shows its icon, or until this time.
+    tray_awaited: Option<Instant>,
     /// The overlay process the tray's "Show Overlay" started. Only this one is closed when the window comes back or
     /// the app quits; an overlay started any other way is left alone.
     overlay: Option<std::process::Child>,
     /// `S` was pressed: the next frame is saved as a picture.
     screenshot_pending: bool,
-    /// "Start with Windows" is on; `None` when it cannot be changed.
+    /// The start at login is on; `None` when it cannot be changed.
     startup: Option<bool>,
-    /// Minimised or fully covered: nothing is drawn and the sampler slows down.
-    hidden: bool,
     gfx: Option<Gfx>,
     error: Option<String>,
 }
@@ -349,12 +393,22 @@ impl App {
     fn apply_always_on_top(&mut self, on: bool) {
         self.session.always_on_top = on;
         if let Some(g) = &self.gfx {
-            g.window.set_window_level(if on {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            });
+            g.window.set_window_level(self.level());
         }
+    }
+
+    /// The overlay is always on top whatever the setting says.
+    fn level(&self) -> WindowLevel {
+        if self.shell.is_overlay() || self.session.always_on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        }
+    }
+
+    /// Whether there is a tray icon the user can see, so that the window may be hidden.
+    fn tray_ready(&self) -> bool {
+        self.tray.as_ref().is_some_and(Tray::is_ready)
     }
 
     /// Prints a failure message (from saving a file) to stderr.
@@ -382,13 +436,14 @@ impl App {
         }
         // Its own output goes nowhere: holding the window's (a pipe, when a script started the window) would keep
         // whoever reads it waiting until the overlay closes.
-        let started = std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
+        let started = platform::own_exe().and_then(|exe| {
+            std::process::Command::new(&exe)
                 .arg("--overlay")
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()
+                .map_err(|source| crate::error::Error::Io { path: exe, source })
         });
         match started {
             Ok(child) => {
@@ -414,14 +469,27 @@ impl App {
         {
             eprintln!("petalstat: overlay: {e}");
         }
-        self.overlay = None;
+        if let Some(child) = self.overlay.take() {
+            forget(child);
+        }
     }
 
-    /// A left press: the menu and the resize grip are the only things to click in the normal window.
-    fn menu_pressed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.shell.is_overlay() {
-            return;
+    /// A left press: the overlay is dragged from anywhere, the normal window has its menu and resize grip.
+    fn pressed(&mut self, event_loop: &ActiveEventLoop) {
+        if !self.shell.is_overlay() {
+            self.menu_pressed(event_loop);
+        } else if !desktop::SYSTEM_DRAG {
+            self.shell.pressed();
+        } else if self.shell.hold()
+            && let Some(g) = &self.gfx
+            && let Err(e) = g.window.drag_window()
+        {
+            eprintln!("petalstat: overlay: {e}");
         }
+    }
+
+    /// The menu and the resize grip are the only things to click in the normal window.
+    fn menu_pressed(&mut self, event_loop: &ActiveEventLoop) {
         let (Some((x, y)), Some(g)) = (self.cursor, &self.gfx) else {
             return;
         };
@@ -429,7 +497,7 @@ impl App {
         let state = menu::State {
             themes: &self.themes,
             current: self.session.theme.id(),
-            tray: self.tray.is_some(),
+            tray: self.tray_ready(),
             startup: self.startup,
             always_on_top: self.session.always_on_top,
         };
@@ -455,7 +523,7 @@ impl App {
         }
     }
 
-    /// Saves a captured frame as `Pictures\PetalStat\petalstat-YYYYMMDD-HHMMSS.png` and says where.
+    /// Saves a captured frame as `petalstat-YYYYMMDD-HHMMSS.png` in the folder `PetalStat` in Pictures and says where.
     /// `None` means the frame was not drawn (the surface was busy): try again with the next one.
     fn finish_screenshot(&mut self, frame: Option<Frame>) {
         let Some(frame) = frame else {
@@ -478,18 +546,51 @@ impl App {
         }
     }
 
-    /// Draws the first frame while the window is still hidden, then shows it, so there is no blank flash.
-    fn show_first_frame(&mut self, event_loop: &ActiveEventLoop) {
-        if let Err(e) = self.draw_one_frame() {
+    /// Draws a frame now rather than at the next request for one, where that is possible.
+    fn draw_early(&mut self, event_loop: &ActiveEventLoop) {
+        if self.desktop.as_ref().is_some_and(Desktop::draws_any_time)
+            && let Err(e) = self.draw_one_frame()
+        {
             self.error = Some(e);
             event_loop.exit();
+        }
+    }
+
+    /// Draws the first frame while the window is still hidden, then shows it, so there is no blank flash.
+    fn show_first_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.draw_early(event_loop);
+        if self.error.is_some() {
             return;
         }
         crate::timing::mark("first frame drawn");
-        if let Some(g) = &self.gfx {
-            g.window.set_visible(true);
+        let level = self.level();
+        if let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop) {
+            desktop.show(&g.window, level);
         }
         crate::timing::mark("window shown");
+    }
+
+    /// Ends the wait of a start in the tray, once the tray is there or has taken too long.
+    fn check_awaited_tray(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(until) = self.tray_awaited else { return };
+        if self.tray_ready() {
+            self.tray_awaited = None;
+        } else if Instant::now() >= until {
+            self.start_without_tray(event_loop);
+        }
+    }
+
+    /// The app was started in the tray, but there is none: the window opens, minimised where that is not sent to the
+    /// tray in turn.
+    fn start_without_tray(&mut self, event_loop: &ActiveEventLoop) {
+        self.tray_awaited = None;
+        self.note(|unseen| unseen.in_tray = false);
+        self.show_first_frame(event_loop);
+        if desktop::STARTS_MINIMISED
+            && let Some(g) = &self.gfx
+        {
+            g.window.set_minimized(true);
+        }
     }
 
     /// Draws and presents one frame now, and saves a screenshot if one was asked for.
@@ -498,13 +599,14 @@ impl App {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame);
         self.last_frame = now;
+        let tray = self.tray_ready();
         let Some(g) = self.gfx.as_mut() else {
             return Ok(());
         };
         let state = menu::State {
             themes: &self.themes,
             current: self.session.theme.id(),
-            tray: self.tray.is_some(),
+            tray,
             startup: self.startup,
             always_on_top: self.session.always_on_top,
         };
@@ -520,48 +622,48 @@ impl App {
         }
         Ok(())
     }
-    /// Turns "Start with Windows" on or off and says what happened in the menu.
+
+    /// Turns the start at login on or off and says what happened in the menu.
     fn toggle_startup(&mut self) {
         let Some(current) = self.startup else { return };
         let platform = &self.session.platform;
         match platform.set_startup(!current) {
             Ok(()) => {
                 self.startup = platform.startup_enabled().ok().or(Some(!current));
-                self.menu.status = String::from(if self.startup == Some(true) {
-                    "Starts in tray at Windows login"
-                } else {
-                    "Windows startup is off"
-                });
+                let on = self.startup == Some(true);
+                self.menu.status = String::from(menu::STARTUP[if on { 1 } else { 2 }]);
             }
             Err(e) => {
                 eprintln!("petalstat: {e}");
-                self.menu.status = String::from("Could not update Windows startup");
+                self.menu.status = String::from(menu::STARTUP[3]);
             }
         }
     }
 
     /// Hides the window; only the tray icon is left. Without a tray the window stays where it is.
     fn minimize_to_tray(&mut self) {
-        if self.tray.is_none() || self.shell.is_overlay() || self.hidden_in_tray {
+        if !self.tray_ready() || self.shell.is_overlay() || self.unseen.in_tray {
             return;
         }
-        if let Some(g) = &self.gfx {
-            g.window.set_visible(false);
+        if let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop) {
+            desktop.hide(&g.window);
         }
-        self.hidden_in_tray = true;
-        self.set_hidden(true);
+        self.note(|unseen| unseen.in_tray = true);
     }
 
     /// Brings the window back from the tray or from being minimised, and focuses it. The overlay the tray started
     /// gives way to it.
     fn restore_window(&mut self) {
         self.close_our_overlay();
-        let Some(g) = &self.gfx else { return };
+        self.tray_awaited = None;
+        let level = self.level();
+        let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop) else {
+            return;
+        };
         g.window.set_minimized(false);
-        g.window.set_visible(true);
-        g.window.focus_window();
-        self.hidden_in_tray = false;
-        self.set_hidden(false);
+        desktop.show(&g.window, level);
+        desktop.focus(&g.window);
+        self.note(|unseen| *unseen = Unseen::default());
     }
 
     /// Moves the (overlay) window by `(dx, dy)` pixels.
@@ -611,11 +713,14 @@ impl App {
         }
     }
 
-    fn set_hidden(&mut self, hidden: bool) {
-        if self.hidden == hidden {
+    /// Notes why the window cannot be seen, or that it can, and lets the sampler and the theme rest meanwhile.
+    fn note(&mut self, change: impl FnOnce(&mut Unseen)) {
+        change(&mut self.unseen);
+        let hidden = self.unseen.any();
+        if self.resting == hidden {
             return;
         }
-        self.hidden = hidden;
+        self.resting = hidden;
         self.session.sampler.set_background(hidden);
         self.session.theme.set_suspended(hidden);
         if !hidden {
@@ -635,6 +740,64 @@ impl App {
             self.fps_frames = 0;
         }
     }
+
+    fn resized(&mut self, event_loop: &ActiveEventLoop, width: u32, height: u32) {
+        if let Some(g) = self.gfx.as_mut() {
+            g.resize(width, height);
+        }
+        self.shell.resized(width, height, Instant::now());
+        // Only Windows gives a minimised window no size.
+        let minimised = width == 0 || height == 0;
+        self.note(|unseen| unseen.minimised = minimised);
+        // Minimising the window sends it to the tray, as in the original.
+        if minimised {
+            self.minimize_to_tray();
+        }
+        // Draw at the new size at once, so a resize or a maximise is not shown stretched or blank while the
+        // next regular frame is waited for.
+        if !self.unseen.any() {
+            self.draw_early(event_loop);
+        }
+    }
+
+    fn redraw(&mut self, event_loop: &ActiveEventLoop) {
+        if self
+            .desktop
+            .as_mut()
+            .is_some_and(|desktop| desktop.frame_due(Instant::now()))
+        {
+            self.note(|unseen| unseen.minimised = false);
+        }
+        if self.unseen.any() {
+            return;
+        }
+        if let Err(e) = self.draw_one_frame() {
+            self.error = Some(e);
+            event_loop.exit();
+            return;
+        }
+        // Ask for the next frame here too, not only in `about_to_wait`: while the title bar or the resize grip
+        // is held, Windows runs its own message loop and `about_to_wait` is not called until the mouse is
+        // released, but paint requests still arrive, so the animation keeps moving during a drag. (Repeated
+        // requests merge into one; the frame rate stays at the display's, set by vsync.)
+        if let Some(g) = &self.gfx {
+            g.window.request_redraw();
+        }
+    }
+}
+
+/// Lets a process that was asked to close go its way.
+fn forget(child: std::process::Child) {
+    // Unix keeps what is left of a finished process until its parent has asked how it ended.
+    #[cfg(unix)]
+    {
+        let mut child = child;
+        let _ = std::thread::Builder::new()
+            .name("overlay-end".into())
+            .spawn(move || child.wait());
+    }
+    #[cfg(not(unix))]
+    drop(child);
 }
 
 impl ApplicationHandler<UserEvent> for App {
@@ -644,8 +807,14 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // `--start-minimized` starts in the tray: the window stays hidden until we know the tray icon exists.
         let start_in_tray = self.start_minimized && !self.shell.is_overlay();
-        // The monitor's Windows scaling (1.0 = 100 %): a first launch opens 1280 x 820 logical units.
-        let dpi = event_loop.primary_monitor().map_or(1.0, |m| m.scale_factor());
+        if let Some(screen) = desktop::screen(event_loop) {
+            self.shell.use_screen(screen);
+        }
+        // The monitor's scaling (1.0 = 100 %): a first launch opens 1280 x 820 logical units.
+        let monitor = event_loop
+            .primary_monitor()
+            .or_else(|| event_loop.available_monitors().next());
+        let dpi = monitor.map_or(1.0, |m| m.scale_factor());
         let attrs = self.shell.attributes(dpi).with_visible(false);
         crate::timing::mark("resumed: creating the window");
         let window = match event_loop.create_window(attrs) {
@@ -656,6 +825,10 @@ impl ApplicationHandler<UserEvent> for App {
                 return;
             }
         };
+        let overlay = self.shell.is_overlay();
+        let desktop = Desktop::new(&window, overlay, &self.proxy);
+        let can_hide = desktop.can_hide();
+        self.desktop = Some(desktop);
         // The fonts were loaded on a thread of their own while the window and graphics started up.
         let fonts = self.fonts_job.take().and_then(|job| job.join().ok());
         match Gfx::new(window, fonts) {
@@ -668,8 +841,7 @@ impl ApplicationHandler<UserEvent> for App {
         }
         // The window was created hidden. It is shown only once its first frame is on it: before that, Windows
         // paints a new window white, and setting up graphics and fonts takes a moment.
-        let overlay = self.shell.is_overlay();
-        if !overlay {
+        if !overlay && can_hide {
             // The tray is created now that the event loop is running. A missing tray is not fatal: the window
             // simply has no "Minimize to tray", and a `--start-minimized` start shows the window instead.
             match Tray::new(&self.themes, &self.proxy) {
@@ -677,10 +849,13 @@ impl ApplicationHandler<UserEvent> for App {
                 Err(e) => eprintln!("petalstat: {e}"),
             }
         }
-        if start_in_tray && self.tray.is_some() {
-            self.minimize_to_tray();
-        } else {
+        if !start_in_tray {
             self.show_first_frame(event_loop);
+        } else if self.tray.is_some() {
+            self.note(|unseen| unseen.in_tray = true);
+            self.tray_awaited = Some(Instant::now() + TRAY_PATIENCE);
+        } else {
+            self.start_without_tray(event_loop);
         }
     }
 
@@ -710,31 +885,9 @@ impl ApplicationHandler<UserEvent> for App {
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => self.quit(event_loop),
-            WindowEvent::Resized(size) => {
-                if let Some(g) = self.gfx.as_mut() {
-                    g.resize(size.width, size.height);
-                }
-                self.shell.resized(size.width, size.height, Instant::now());
-                let minimised = size.width == 0 || size.height == 0;
-                self.set_hidden(minimised);
-                // Minimising the window sends it to the tray, as in the original.
-                if minimised && self.tray.is_some() {
-                    self.minimize_to_tray();
-                }
-                // Draw at the new size at once, so a resize or a maximise is not shown stretched or blank while the
-                // next regular frame is waited for.
-                if !minimised
-                    && !self.hidden
-                    && !self.hidden_in_tray
-                    && self.gfx.is_some()
-                    && let Err(e) = self.draw_one_frame()
-                {
-                    self.error = Some(e);
-                    event_loop.exit();
-                }
-            }
-            WindowEvent::Moved(_) => {}
-            WindowEvent::Occluded(occluded) => self.set_hidden(occluded),
+            WindowEvent::Resized(size) => self.resized(event_loop, size.width, size.height),
+            WindowEvent::Moved(at) => self.shell.moved(at.x, at.y, Instant::now()),
+            WindowEvent::Occluded(occluded) => self.note(|unseen| unseen.covered = occluded),
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = Some((position.x as f32, position.y as f32));
                 if let Some((dx, dy)) = self.shell.cursor_moved(position.x, position.y) {
@@ -746,10 +899,7 @@ impl ApplicationHandler<UserEvent> for App {
                 button: MouseButton::Left,
                 ..
             } => match state {
-                ElementState::Pressed => {
-                    self.shell.pressed();
-                    self.menu_pressed(event_loop);
-                }
+                ElementState::Pressed => self.pressed(event_loop),
                 ElementState::Released => {
                     if self.shell.released() {
                         Self::log(self.shell.save_overlay());
@@ -799,25 +949,7 @@ impl ApplicationHandler<UserEvent> for App {
                     _ => {}
                 }
             }
-            WindowEvent::RedrawRequested => {
-                if self.hidden {
-                    return;
-                }
-                if let Err(e) = self.draw_one_frame() {
-                    self.error = Some(e);
-                    event_loop.exit();
-                    return;
-                }
-                // Ask for the next frame here too, not only in `about_to_wait`: while the title bar or the resize grip
-                // is held, Windows runs its own message loop and `about_to_wait` is not called until the mouse is
-                // released, but paint requests still arrive, so the animation keeps moving during a drag. (Repeated
-                // requests merge into one; the frame rate stays at the display's, set by vsync.)
-                if !self.hidden_in_tray
-                    && let Some(g) = &self.gfx
-                {
-                    g.window.request_redraw();
-                }
-            }
+            WindowEvent::RedrawRequested => self.redraw(event_loop),
             _ => {}
         }
     }
@@ -847,33 +979,131 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let message = self.shell.save_due(Instant::now(), false);
         Self::log(message);
-        if self.hidden {
-            // Nothing to draw: wake up a few times a second for the settings file and the exit guard.
-            event_loop.set_control_flow(ControlFlow::WaitUntil(
-                Instant::now() + Duration::from_millis(250),
-            ));
-        } else {
-            event_loop.set_control_flow(ControlFlow::Poll);
-            if let Some(g) = self.gfx.as_ref() {
-                g.window.request_redraw();
-            }
+        self.check_awaited_tray(event_loop);
+        if let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop)
+            && let Some(minimised) = desktop.unseen(&g.window, Instant::now())
+        {
+            self.note(|unseen| unseen.minimised = minimised);
         }
+        // With nothing to draw it is enough to wake up a few times a second, for the settings file and the exit guard.
+        let hidden = self.unseen.any();
+        event_loop.set_control_flow(if hidden || desktop::FRAMES_WAKE {
+            ControlFlow::WaitUntil(Instant::now() + IDLE_WAIT)
+        } else {
+            ControlFlow::Poll
+        });
+        if !hidden && let Some(g) = self.gfx.as_ref() {
+            g.window.request_redraw();
+        }
+    }
+
+    /// The last event, also when it was not [`App::quit`] that ended the app: Cmd+Q on macOS does it without asking.
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        let message = self.shell.save_due(Instant::now(), true);
+        Self::log(message);
+        self.close_our_overlay();
     }
 }
 
+/// One try at opening the graphics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Attempt {
+    backends: wgpu::Backends,
+    /// Take an adapter that lets the processor do the drawing, if there is no other.
+    software: bool,
+}
+
 /// The sets of graphics backends to try, in order. Probing more backends costs start-up time (OpenGL about half a
-/// second), so Vulkan alone comes first and the wider sets are only for machines where it fails. A single backend
-/// can be forced with `CPU_BLOOM_BACKEND` (`dx12`, `vulkan`, `gl`, `all`).
-fn backend_attempts() -> Vec<wgpu::Backends> {
-    match std::env::var("CPU_BLOOM_BACKEND").as_deref() {
-        Ok("dx12") => vec![wgpu::Backends::DX12],
-        Ok("vulkan") => vec![wgpu::Backends::VULKAN],
-        Ok("gl") => vec![wgpu::Backends::GL],
-        Ok("all") => vec![wgpu::Backends::all()],
-        _ => vec![
-            wgpu::Backends::VULKAN,
-            wgpu::Backends::PRIMARY,
-            wgpu::Backends::all(),
+/// second), so the one that suits the system best comes first, alone, and the wider sets are only for machines where
+/// it fails: Vulkan (the quickest to start) on Windows and Linux, Metal on macOS.
+///
+/// A single backend can be forced with `CPU_BLOOM_BACKEND` (`dx12`, `vulkan`, `metal`, `gl`, `all`).
+fn backend_attempts() -> Vec<Attempt> {
+    let wanted = std::env::var("CPU_BLOOM_BACKEND").ok();
+    attempts_for(wanted.as_deref())
+}
+
+fn attempts_for(wanted: Option<&str>) -> Vec<Attempt> {
+    use wgpu::Backends;
+    let any = |backends| Attempt {
+        backends,
+        software: true,
+    };
+    let hardware = |backends| Attempt {
+        backends,
+        software: false,
+    };
+    match wanted {
+        Some("dx12") => vec![any(Backends::DX12)],
+        Some("vulkan") => vec![any(Backends::VULKAN)],
+        Some("metal") => vec![any(Backends::METAL)],
+        Some("gl") => vec![any(Backends::GL)],
+        Some("all") => vec![any(Backends::all())],
+        // Linux often has a Vulkan driver that draws with the processor. An older graphics card without Vulkan is
+        // much faster than that with OpenGL.
+        _ if cfg!(target_os = "linux") => vec![
+            hardware(Backends::VULKAN),
+            hardware(Backends::GL),
+            any(Backends::all()),
         ],
+        _ if cfg!(target_os = "macos") => vec![any(Backends::METAL), any(Backends::all())],
+        _ => vec![
+            any(Backends::VULKAN),
+            any(Backends::PRIMARY),
+            any(Backends::all()),
+        ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_window_is_seen_only_if_nothing_hides_it() {
+        assert!(!Unseen::default().any());
+        for unseen in [
+            Unseen {
+                in_tray: true,
+                ..Unseen::default()
+            },
+            Unseen {
+                minimised: true,
+                ..Unseen::default()
+            },
+            Unseen {
+                covered: true,
+                ..Unseen::default()
+            },
+        ] {
+            assert!(unseen.any(), "{unseen:?}");
+        }
+    }
+
+    #[test]
+    fn frames_wait_for_the_display_unless_the_desktop_asks_for_each() {
+        use wgpu::PresentMode::{Fifo, Immediate, Mailbox};
+        assert_eq!(present_mode(false, &[Immediate, Mailbox, Fifo]), Fifo);
+        assert_eq!(present_mode(true, &[Immediate, Mailbox, Fifo]), Mailbox);
+        assert_eq!(present_mode(true, &[Immediate, Fifo]), Fifo, "not supported");
+    }
+
+    #[test]
+    fn a_named_backend_is_the_only_one_tried_and_otherwise_all_are_in_the_end() {
+        for (name, backends) in [
+            ("dx12", wgpu::Backends::DX12),
+            ("vulkan", wgpu::Backends::VULKAN),
+            ("metal", wgpu::Backends::METAL),
+            ("gl", wgpu::Backends::GL),
+        ] {
+            let attempts = attempts_for(Some(name));
+            assert_eq!(attempts.len(), 1, "{name}");
+            assert!(attempts[0].backends == backends && attempts[0].software, "{name}");
+        }
+        for wanted in [None, Some("typo")] {
+            let attempts = attempts_for(wanted);
+            let last = attempts.last().unwrap();
+            assert!(last.backends == wgpu::Backends::all() && last.software);
+        }
     }
 }

@@ -18,7 +18,7 @@ pub(super) enum Action {
     Quit,
     /// Toggle "Always on top".
     ToggleAlwaysOnTop,
-    /// Toggle "Start with Windows".
+    /// Toggle the start at login.
     ToggleStartup,
     /// The resize grip was pressed: let the window system resize.
     StartResize,
@@ -33,11 +33,29 @@ pub(super) struct State<'a> {
     pub(super) current: &'a str,
     /// A tray icon exists, so "Minimize to tray" works.
     pub(super) tray: bool,
-    /// "Start with Windows" is on, or `None` when it cannot be changed here.
+    /// The start at login is on, or `None` when it cannot be changed here.
     pub(super) startup: Option<bool>,
     /// "Always on top" is on.
     pub(super) always_on_top: bool,
 }
+
+/// What the start at login is called, and what is said when it was switched on, off, or could not be. Windows has the
+/// original's words.
+pub(super) const STARTUP: [&str; 4] = if cfg!(windows) {
+    [
+        "Start with Windows",
+        "Starts in tray at Windows login",
+        "Windows startup is off",
+        "Could not update Windows startup",
+    ]
+} else {
+    [
+        "Start at login",
+        "Starts in tray at login",
+        "Start at login is off",
+        "Could not update start at login",
+    ]
+};
 
 /// The menu's open/closed state.
 #[derive(Debug, Default)]
@@ -146,7 +164,7 @@ impl Menu {
         if self.preferences {
             let mut rows = vec![String::from("Preferences")];
             if state.startup.is_some() {
-                rows.push(String::from("Start with Windows"));
+                rows.push(String::from(STARTUP[0]));
             }
             rows.push(String::from("Always on top"));
             rows.push(String::from("Back"));
@@ -481,7 +499,7 @@ mod tests {
         assert_eq!(menu.press(600.0, row_y(4, 7), SIZE, &s), Action::None);
         assert_eq!(
             menu.labels(&s),
-            vec!["Preferences", "Start with Windows", "Always on top", "Back"]
+            vec!["Preferences", STARTUP[0], "Always on top", "Back"]
         );
         // The page has four rows, so they are taller (clamped to 38 px).
         assert_eq!(menu.press(600.0, row_y(1, 4), SIZE, &s), Action::ToggleStartup);
@@ -574,7 +592,7 @@ mod tests {
         let s = state(true, None);
         let mut menu = Menu::default();
         open(&mut menu, &s);
-        menu.status = String::from("Could not update Windows startup");
+        menu.status = String::from(STARTUP[3]);
         let (mut scene, mut measure) = (Scene::default(), FixedMeasure);
         let mut c = Canvas::new(&mut scene, &mut measure, 820.0, 820.0);
         menu.draw(&mut c, &s, None);

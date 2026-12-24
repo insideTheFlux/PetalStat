@@ -37,21 +37,34 @@ impl Topology {
     /// and the display order is a stable sort of the logical CPUs by that rank.
     pub fn from_cores(cores: &[CoreId], cpu_model: impl Into<String>) -> Self {
         let mut seen: Vec<CoreId> = Vec::new();
+        for id in cores {
+            if !seen.contains(id) {
+                seen.push(*id);
+            }
+        }
+        Self::ranked(cores, &seen, cpu_model)
+    }
+
+    /// The same, by the original's rule for Linux: a core's rank follows its package and core number. Two processors
+    /// whose logical CPUs are numbered in turns are then still drawn one after the other.
+    pub fn from_cores_by_id(cores: &[CoreId], cpu_model: impl Into<String>) -> Self {
+        let mut by_id = cores.to_vec();
+        by_id.sort_unstable_by_key(|id| (id.package, id.core));
+        by_id.dedup();
+        Self::ranked(cores, &by_id, cpu_model)
+    }
+
+    /// `ranking` holds every core once; a core's place in it is its rank.
+    fn ranked(cores: &[CoreId], ranking: &[CoreId], cpu_model: impl Into<String>) -> Self {
         let core_rank: Vec<usize> = cores
             .iter()
-            .map(|id| match seen.iter().position(|s| s == id) {
-                Some(rank) => rank,
-                None => {
-                    seen.push(*id);
-                    seen.len() - 1
-                }
-            })
+            .map(|id| ranking.iter().position(|r| r == id).unwrap_or(0))
             .collect();
         let mut display_order: Vec<usize> = (0..cores.len()).collect();
         display_order.sort_by_key(|&cpu| core_rank[cpu]);
         Self {
             cpu_count: cores.len(),
-            core_count: seen.len(),
+            core_count: ranking.len(),
             display_order,
             core_rank,
             cpu_model: cpu_model.into(),
@@ -74,7 +87,11 @@ impl Topology {
                     .collect()
             }
         };
-        Self::from_cores(&cores, model)
+        if cfg!(windows) {
+            Self::from_cores(&cores, model)
+        } else {
+            Self::from_cores_by_id(&cores, model)
+        }
     }
 
     /// True when logical CPU `cpu` is the second (or later) thread of a core in display order.
@@ -131,6 +148,19 @@ mod tests {
         let t = Topology::from_cores(&ids(&[(0, 0), (1, 0)]), "x");
         assert_eq!(t.core_count, 2);
         assert_eq!(t.core_rank, vec![0, 1]);
+    }
+
+    #[test]
+    fn ranking_by_id_keeps_packages_together() {
+        // CPUs numbered in turns over two packages, as some two-socket servers do.
+        let cores = ids(&[(0, 0), (1, 0), (0, 1), (1, 1)]);
+        let seen = Topology::from_cores(&cores, "x");
+        assert_eq!(seen.display_order, vec![0, 1, 2, 3]);
+        let by_id = Topology::from_cores_by_id(&cores, "x");
+        assert_eq!(by_id.display_order, vec![0, 2, 1, 3]);
+        assert_eq!(by_id.core_rank, vec![0, 2, 1, 3]);
+        assert_eq!((by_id.cpu_count, by_id.core_count), (4, 4));
+        assert_eq!(Topology::from_cores_by_id(&[], "x").core_count, 0);
     }
 
     #[test]
