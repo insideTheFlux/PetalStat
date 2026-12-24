@@ -1,0 +1,251 @@
+# Opens PetalStat on GitHub's Macs and Windows machines and takes pictures of the screen, for somebody to look at.
+# It runs when the branch `window-test` is pushed, and tries the files of the release named below, a draft too.
+# The pictures are in the run's artifacts for three days.
+name: Window test
+
+on:
+  push:
+    branches: [window-test]
+
+permissions: {}
+
+concurrency:
+  group: window-test
+  cancel-in-progress: true
+
+env:
+  RELEASE: v0.3.0
+
+jobs:
+  macos:
+    name: macos-${{ matrix.processor }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { processor: arm64, runner: macos-latest }
+          - { processor: intel, runner: macos-26-intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: write       # GitHub shows a draft only to those who may change it; this only reads
+    steps:
+      - name: Get the zip of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "$RELEASE" --pattern '*-macos-universal.zip*'
+          shasum -a 256 -c ./*.sha256
+
+      - name: Open the windows
+        shell: /bin/bash {0}       # GitHub's Macs let this one take pictures and press keys
+        run: |
+          set -u
+          failed=0
+          fail() { echo "::error::$*"; failed=1; }
+          shot() { screencapture -x "pictures/$1.png" && echo "picture: $1"; }
+          events() { osascript -e "tell application \"System Events\" to $1" 2>&1; }
+
+          # Every window of the program on the screen, as the system lists them. Layer 0 is an ordinary one.
+          windows() {
+            osascript -l JavaScript -e "
+              ObjC.import('CoreGraphics');
+              const all = ObjC.deepUnwrap(ObjC.castRefToObject(\$.CGWindowListCopyWindowInfo(\$.kCGWindowListOptionOnScreenOnly, 0)));
+              all.filter(w => w.kCGWindowOwnerPID == $1).map(w => {
+                const b = w.kCGWindowBounds;
+                return '  layer ' + w.kCGWindowLayer + ', ' + b.Width + 'x' + b.Height + ' at ' + b.X + ',' + b.Y + ', \"' + (w.kCGWindowName || '') + '\"';
+              }).join('\n')" 2>&1
+          }
+
+          # Starts the app as a double click does, and gives it time to draw.
+          start() {
+            echo "== PetalStat $*"
+            if (($#)); then open "$app" --args "$@"; else open "$app"; fi || fail "open: $*"
+            pid='' found=''
+            for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+              sleep 2
+              pid=$(pgrep -n -x petalstat) || continue
+              found=$(windows "$pid")
+              [[ -n $found ]] && break
+            done
+            if [[ -z $pid ]]; then fail "PetalStat $* is not running"; elif [[ -z $found ]]; then fail "PetalStat $* has no window"; fi
+            echo "$found"
+            sleep 8
+          }
+
+          # Esc closes it, as for a user.
+          leave() {
+            events 'key code 53'
+            for _ in 1 2 3 4 5; do sleep 1; pgrep -x petalstat > /dev/null || return 0; done
+            fail "still running after Esc"
+            pkill -x petalstat; sleep 2
+          }
+
+          mkdir pictures
+          sw_vers; sysctl -n machdep.cpu.brand_string
+          system_profiler SPDisplaysDataType | sed -n 1,30p
+          ditto -x -k petalstat-*-macos-universal.zip unpacked
+          app=$(cd unpacked/*/PetalStat.app && pwd)
+          codesign --verify --deep --strict --verbose=2 "$app" || fail "signature"
+          shot 0-desktop
+
+          start
+          shot 1-window
+          events 'keystroke "n"'; sleep 6
+          shot 2-after-key-n
+          events "tell (first process whose unix id is $pid) to get {description, position, size} of menu bar items of menu bars"
+          (events "tell (first process whose unix id is $pid) to click menu bar item 1 of last menu bar" &)
+          sleep 3
+          shot 3-menu-bar-icon
+          events 'key code 53'; sleep 2
+          leave
+
+          start --theme=lotus
+          shot 4-lotus
+          leave
+
+          start --overlay
+          shot 5-overlay
+          leave
+
+          echo "== what PetalStat says about its start, and a screenshot of its own"
+          CPU_BLOOM_TIMING=1 CPU_BLOOM_AUTO_SCREENSHOT=6 CPU_BLOOM_PICTURES="$PWD/pictures" CPU_BLOOM_EXIT_AFTER=12 \
+            "$app/Contents/MacOS/petalstat" --theme=plumeria || fail "it ended with $?"
+
+          ls -la "$HOME/Library/Application Support/PetalStat/"
+          for report in "$HOME"/Library/Logs/DiagnosticReports/petalstat*; do
+            if [[ -e $report ]]; then fail "crash report: $report"; head -c 4000 "$report"; fi
+          done
+          exit "$failed"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-macos-${{ matrix.processor }}
+          path: pictures
+          retention-days: 3
+
+  windows:
+    name: windows-${{ matrix.processor }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { processor: x64, runner: windows-latest }
+          - { processor: arm64, runner: windows-11-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: write       # as above
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Get the zip of the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download $env:RELEASE --pattern '*-windows-${{ matrix.processor }}.zip*'
+          if ($LASTEXITCODE -ne 0) { throw 'no such file in the release' }
+          $zip = Get-Item *.zip
+          $sum = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ((Get-Content "$zip.sha256") -notmatch $sum) { throw "wrong checksum: $sum" }
+          Expand-Archive $zip unpacked
+
+      - name: Open the windows
+        run: |
+          $failed = [System.Collections.Generic.List[string]]::new()
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $shell = New-Object -ComObject WScript.Shell
+          $folder = (Get-Item unpacked\*).FullName
+
+          function Save-Screen([string]$name) {
+              $area = [System.Windows.Forms.SystemInformation]::VirtualScreen
+              $image = [System.Drawing.Bitmap]::new($area.Width, $area.Height)
+              $graphics = [System.Drawing.Graphics]::FromImage($image)
+              $graphics.CopyFromScreen($area.Location, [System.Drawing.Point]::Empty, $area.Size)
+              $image.Save("$PWD\pictures\$name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+              Write-Host "picture: $name ($($area.Width)x$($area.Height))"
+          }
+
+          # Starts the program, waits for its window and gives it time to draw.
+          function Start-PetalStat([string]$exe, [string[]]$options) {
+              Write-Host "== $exe $options"
+              $how = @{ FilePath = "$folder\$exe"; PassThru = $true }
+              if ($options) { $how.ArgumentList = $options }
+              $p = Start-Process @how
+              $null = $p.Handle       # keeps its exit code
+              foreach ($i in 1..40) {
+                  Start-Sleep 1
+                  $p.Refresh()
+                  if ($p.HasExited -or $p.MainWindowHandle -ne 0) { break }
+              }
+              if ($p.HasExited) { $failed.Add("$exe $options ended with $($p.ExitCode)") }
+              elseif ($p.MainWindowHandle -eq 0) { $failed.Add("$exe $options has no window") }
+              else { Write-Host "  window '$($p.MainWindowTitle)'"; $null = $shell.AppActivate($p.Id) }
+              Start-Sleep 8
+              $p
+          }
+
+          # The close button.
+          function Stop-PetalStat($p) {
+              if ($p.HasExited) { return }
+              $null = $p.CloseMainWindow()
+              if (-not $p.WaitForExit(10000)) { $failed.Add('still running after its window was closed'); $p.Kill() }
+              elseif ($p.ExitCode -ne 0) { $failed.Add("ended with $($p.ExitCode)") }
+          }
+
+          $begin = Get-Date
+          $null = New-Item -ItemType Directory pictures
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          (Get-CimInstance Win32_Processor).Name
+          (Get-CimInstance Win32_VideoController).Name
+          if (Get-Command Set-DisplayResolution -ErrorAction Ignore) { Set-DisplayResolution -Width 1920 -Height 1080 -Force }
+          (New-Object -ComObject Shell.Application).MinimizeAll()
+          Start-Sleep 3
+          Save-Screen 0-desktop
+
+          $p = Start-PetalStat petalstat.exe
+          Save-Screen 1-window
+          [System.Windows.Forms.SendKeys]::SendWait('n')
+          Start-Sleep 6
+          Save-Screen 2-after-key-n
+          Stop-PetalStat $p
+
+          $p = Start-PetalStat petalstat.exe '--theme=lotus'
+          Save-Screen 3-lotus
+          Stop-PetalStat $p
+
+          $p = Start-PetalStat petalstat.exe '--overlay'
+          Save-Screen 4-overlay
+          Stop-PetalStat $p
+
+          if (Test-Path "$folder\petalstat-sensors.exe") {
+              $p = Start-PetalStat petalstat-sensors.exe
+              Save-Screen 5-sensors
+              Stop-PetalStat $p
+          }
+
+          Write-Host '== what PetalStat says about its start, and a screenshot of its own'
+          $env:CPU_BLOOM_TIMING = 1; $env:CPU_BLOOM_AUTO_SCREENSHOT = 6; $env:CPU_BLOOM_EXIT_AFTER = 12
+          $env:CPU_BLOOM_PICTURES = "$PWD\pictures"
+          $p = Start-Process "$folder\petalstat.exe" '--theme=plumeria' -PassThru -RedirectStandardError start.txt
+          $null = $p.Handle
+          if (-not $p.WaitForExit(60000)) { $failed.Add('did not end by itself'); $p.Kill() }
+          elseif ($p.ExitCode -ne 0) { $failed.Add("ended with $($p.ExitCode)") }
+          Get-Content start.txt
+
+          Get-ChildItem "$env:APPDATA\PetalStat" | Format-Table Name, Length
+          Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2; StartTime = $begin } -ErrorAction Ignore |
+              Where-Object Message -Match petalstat | ForEach-Object { $failed.Add('crash, see below'); $_.Message }
+          foreach ($f in $failed) { Write-Host "::error::$f" }
+          exit [int]($failed.Count -gt 0)
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: pictures-windows-${{ matrix.processor }}
+          path: pictures
+          retention-days: 3
