@@ -46,6 +46,8 @@ windows() {
 }
 has() { windows | grep -q " $1\$"; }                       # a window with this title
 on_layer() { windows | grep -q "^$1 .* PetalStat\$"; }
+menu_open() { windows | grep -q '^101 '; }                 # the layer of menus
+in_front() { events 'get name of first process whose frontmost is true'; }
 
 # Real mouse events: pairs of an event type and a place, with a pause after each.
 mouse() {
@@ -84,6 +86,7 @@ click_icon() {
 choose() {
   local n
   click_icon
+  menu_open || echo "    the menu is not open; in front: $(in_front)"
   for ((n = 0; n < $1; n++)); do key 125; done
   key 36
 }
@@ -136,6 +139,7 @@ open "$app"
 expect "a double click on the app brings the window back" has PetalStat
 expect "and the app into the Dock" in_dock
 expect "without a second copy" running 1
+echo "    in front: $(in_front); load:$(uptime | sed 's/.*averages*://')"
 choose $MINIMIZE
 expect "hidden again" not has PetalStat
 choose $SHOW
@@ -154,6 +158,23 @@ expect "a second copy leaves at once" running 1
 choose $PREFERENCES
 sleep 2
 shot 8-preferences-from-the-menu
+
+echo "== a double click, and then the menu of the icon"
+for pause in 0 0 1 3 6 0; do
+  choose $MINIMIZE
+  expect "hidden" not has PetalStat
+  echo "  -- the menu $pause s after the window is back; load:$(uptime | sed 's/.*averages*://')"
+  open "$app"
+  expect "back" has PetalStat
+  sleep "$pause"
+  click_icon
+  for n in 1 2 3 4; do
+    echo "    menu open: $(menu_open && echo yes || echo no), in front: $(in_front)"
+    sleep 0.5
+  done
+  shot "11-menu-after-$pause"
+  key 53
+done
 choose $QUIT
 expect "Quit ends it" running 0
 

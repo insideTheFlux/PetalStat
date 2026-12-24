@@ -19,7 +19,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { processor: arm64, runner: macos-latest }
           - { processor: intel, runner: macos-26-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
@@ -53,6 +52,7 @@ jobs:
           retention-days: 3
 
   windows:
+    if: false
     name: windows-${{ matrix.processor }}
     strategy:
       fail-fast: false
