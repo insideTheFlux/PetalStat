@@ -14,12 +14,14 @@ env:
 
 jobs:
   macos:
-    name: macos-${{ matrix.processor }}
+    name: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { processor: intel, runner: macos-26-intel }
+          - { runner: macos-26 }             # Apple silicon
+          - { runner: macos-15 }             # Apple silicon
+          - { runner: macos-15-intel }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -47,7 +49,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: pictures-macos-${{ matrix.processor }}
+          name: pictures-${{ matrix.runner }}
           path: pictures
           retention-days: 3
 
