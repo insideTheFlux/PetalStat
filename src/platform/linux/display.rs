@@ -14,7 +14,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ConfigureWindowAux, ConnectionExt as _, CreateWindowAux, EventMask,
-    PropMode, WindowClass,
+    KeyButMask, PropMode, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -311,6 +311,37 @@ impl X11Window {
             .map_err(failed)
     }
 
+    /// Whether the window manager leaves it to the app to follow the mouse when the user drags a window by something
+    /// inside it. Hyprland says that it knows such requests (`_NET_WM_MOVERESIZE`), but does nothing with them.
+    pub(crate) fn drags_itself(&self) -> bool {
+        self.window_manager().is_ok_and(|name| ignores_drags(&name))
+    }
+
+    /// The window manager's name, which it writes on a window of its own.
+    fn window_manager(&self) -> Result<Vec<u8>> {
+        let server = &self.server;
+        let its_windows = server.numbers(server.root, server.atom("_NET_SUPPORTING_WM_CHECK")?)?;
+        let its_window = *its_windows.first().ok_or_else(|| failed("no window manager"))?;
+        let name = server.atom("_NET_WM_NAME")?;
+        let request = server
+            .connection
+            .get_property(false, its_window, name, AtomEnum::ANY, 0, 64)
+            .map_err(failed)?;
+        Ok(request.reply().map_err(failed)?.value)
+    }
+
+    /// Where the pointer is on the screen, while the left button is down.
+    pub(crate) fn held_pointer(&self) -> Result<Option<(i32, i32)>> {
+        let request = self
+            .server
+            .connection
+            .query_pointer(self.server.root)
+            .map_err(failed)?;
+        let pointer = request.reply().map_err(failed)?;
+        let at = (i32::from(pointer.root_x), i32::from(pointer.root_y));
+        Ok(pointer.mask.contains(KeyButMask::BUTTON1).then_some(at))
+    }
+
     /// False only when the window manager says that the window is minimised or on another workspace. This follows the
     /// original's rules; X11 has no event for it.
     pub(crate) fn visible(&self) -> bool {
@@ -325,6 +356,10 @@ impl X11Window {
             desktops,
         )
     }
+}
+
+fn ignores_drags(window_manager: &[u8]) -> bool {
+    window_manager.starts_with(b"Hyprland")
 }
 
 fn shown(hidden: bool, wm_state: Option<u32>, (window, current): (Option<u32>, Option<u32>)) -> bool {
@@ -372,6 +407,15 @@ mod tests {
             Some(rect(0, 32, 1920, 1048))
         );
         assert_eq!(overlap(second, rect(0, 0, 1920, 1080)), None);
+    }
+
+    #[test]
+    fn only_hyprland_leaves_dragging_to_the_app() {
+        assert!(ignores_drags(b"Hyprland :D"), "what 0.57 calls itself");
+        assert!(ignores_drags(b"Hyprland"));
+        for other in ["GNOME Shell", "KWin", "wlroots wm", ""] {
+            assert!(!ignores_drags(other.as_bytes()), "{other}");
+        }
     }
 
     #[test]

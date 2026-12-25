@@ -91,4 +91,13 @@ impl Desktop {
     pub(in super::super) fn unseen(&mut self, _window: &Window, _now: Instant) -> Option<bool> {
         None
     }
+
+    /// The window system does what the user drags the window for, or winit does.
+    pub(in super::super) fn grab(&mut self, _window: &Window, _grip: super::Grip) -> bool {
+        false
+    }
+
+    pub(in super::super) fn follow(&mut self, _window: &Window) {}
+
+    pub(in super::super) fn let_go(&mut self) {}
 }

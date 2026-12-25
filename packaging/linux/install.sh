@@ -10,6 +10,7 @@
 #   share/petalstat/                         the frames of Lotus and Plumeria, and the licences
 #   share/applications/petalstat.desktop
 #   share/icons/hicolor/*/apps/petalstat.png
+# If "Start at login" is on for another copy, it is changed to start the installed one.
 set -euo pipefail
 umask 022
 
@@ -104,6 +105,21 @@ while IFS= read -r line; do
 done < petalstat.desktop > "$entry"
 chmod 644 "$entry"
 refresh_icons
+
+# "Start at login" may have been switched on in another copy, such as the one in this folder: from now on it starts the
+# installed one. Whether the desktop has it switched on or off stays as it is.
+login=${XDG_CONFIG_HOME:-${HOME:-}/.config}/autostart/petalstat.desktop
+installed=$(quoted "$bin/petalstat")
+other='^Exec="?[^"]*/petalstat(-sensors)?"? --start-minimized$'
+if [[ -f $login && -w $login ]] && grep -qE "$other" "$login" && ! grep -qF "${installed%\"}" "$login"; then
+  lines=
+  while IFS= read -r line || [[ -n $line ]]; do
+    if [[ $line =~ $other ]]; then line="Exec=$program --start-minimized"; fi
+    lines+=$line$'\n'
+  done < "$login"
+  printf '%s' "$lines" > "$login"
+  echo "The entry for \"Start at login\" now points to the installed PetalStat."
+fi
 
 echo "PetalStat is installed in $prefix. Start it from the application menu, or with $bin/$start"
 if [[ -n $update ]]; then echo "If it is running now, quit it and start it again to use this version."; fi

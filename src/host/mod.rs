@@ -7,7 +7,7 @@ use crate::render::{self, Renderer, Target};
 use crate::session::Session;
 use crate::settings::{Settings, Store};
 use crate::theme;
-use desktop::Desktop;
+use desktop::{Desktop, Grip};
 use menu::{Action, Menu};
 use shell::Shell;
 use std::sync::Arc;
@@ -481,7 +481,8 @@ impl App {
         } else if !desktop::SYSTEM_DRAG {
             self.shell.pressed();
         } else if self.shell.hold()
-            && let Some(g) = &self.gfx
+            && let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop)
+            && !desktop.grab(&g.window, Grip::Move)
             && let Err(e) = g.window.drag_window()
         {
             eprintln!("petalstat: overlay: {e}");
@@ -516,9 +517,15 @@ impl App {
             Action::ToggleAlwaysOnTop => self.key('a'),
             Action::ToggleStartup => self.toggle_startup(),
             Action::StartResize => {
-                let _ = g
-                    .window
-                    .drag_resize_window(winit::window::ResizeDirection::SouthEast);
+                if !self
+                    .desktop
+                    .as_mut()
+                    .is_some_and(|desktop| desktop.grab(&g.window, Grip::Resize))
+                {
+                    let _ = g
+                        .window
+                        .drag_resize_window(winit::window::ResizeDirection::SouthEast);
+                }
             }
         }
     }
@@ -893,6 +900,9 @@ impl ApplicationHandler<UserEvent> for App {
                 if let Some((dx, dy)) = self.shell.cursor_moved(position.x, position.y) {
                     self.move_window_by(dx, dy);
                 }
+                if let (Some(g), Some(desktop)) = (&self.gfx, &mut self.desktop) {
+                    desktop.follow(&g.window);
+                }
             }
             WindowEvent::MouseInput {
                 state,
@@ -901,6 +911,9 @@ impl ApplicationHandler<UserEvent> for App {
             } => match state {
                 ElementState::Pressed => self.pressed(event_loop),
                 ElementState::Released => {
+                    if let Some(desktop) = &mut self.desktop {
+                        desktop.let_go();
+                    }
                     if self.shell.released() {
                         Self::log(self.shell.save_overlay());
                     }

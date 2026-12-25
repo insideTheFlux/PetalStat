@@ -1,9 +1,11 @@
 //! Linux: X11 windows wherever there is an X server, else Wayland windows (see [`crate::platform::linux`]).
 
 use super::super::tray::UserEvent;
-use crate::geometry::Rect;
+use super::Grip;
+use crate::geometry::{MIN_NORMAL, Rect};
 use crate::platform::linux::{WindowSystem, X11Window, window_system};
 use std::time::{Duration, Instant};
+use winit::dpi::{PhysicalPosition, PhysicalSize};
 use winit::error::EventLoopError;
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::platform::wayland::EventLoopBuilderExtWayland;
@@ -87,6 +89,38 @@ fn place(window: &Window) -> Option<Rect> {
     })
 }
 
+/// The window while the user drags it and the app has to see to that itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Hold {
+    grip: Grip,
+    /// Where the pointer took hold, on the screen.
+    from: (i32, i32),
+    /// Place and size of the window at that moment.
+    window: Rect,
+    /// Where the pointer was when the window last followed it.
+    last: (i32, i32),
+}
+
+impl Hold {
+    /// Place and size of the window with the pointer here. This goes by the start of the drag and not by where the
+    /// window is now: it follows a little later, and would be sent too far.
+    fn window_at(&self, (x, y): (i32, i32)) -> Rect {
+        let (dx, dy) = (x - self.from.0, y - self.from.1);
+        let mut window = self.window;
+        match self.grip {
+            Grip::Move => {
+                window.x += dx;
+                window.y += dy;
+            }
+            Grip::Resize => {
+                window.width = (window.width + dx).max(MIN_NORMAL.0);
+                window.height = (window.height + dy).max(MIN_NORMAL.1);
+            }
+        }
+        window
+    }
+}
+
 pub(in super::super) struct Desktop {
     x11: bool,
     /// `None` when the X server does not answer: the window then counts as visible.
@@ -100,6 +134,7 @@ pub(in super::super) struct Desktop {
     normal: Option<Rect>,
     /// What to give back to the hidden window: its state and, if that is maximised, the place and size it had before.
     kept: Option<(Vec<u32>, Option<Rect>)>,
+    hold: Option<Hold>,
 }
 
 impl Desktop {
@@ -122,6 +157,7 @@ impl Desktop {
             focus_at: None,
             normal: None,
             kept: None,
+            hold: None,
         }
     }
 
@@ -151,6 +187,49 @@ impl Desktop {
     pub(in super::super) fn focus(&mut self, window: &Window) {
         self.activate(window);
         self.focus_at = Some(Instant::now() + SHOWN_AFTER);
+    }
+
+    /// The user takes hold of the window. True when the app has to follow the pointer: call [`follow`](Self::follow)
+    /// whenever it moves. Otherwise ask the window system.
+    pub(in super::super) fn grab(&mut self, window: &Window, grip: Grip) -> bool {
+        self.hold = self.on_server.as_ref().and_then(|on_server| {
+            let from = on_server
+                .drags_itself()
+                .then(|| on_server.held_pointer().ok().flatten())??;
+            Some(Hold {
+                grip,
+                from,
+                window: place(window)?,
+                last: from,
+            })
+        });
+        self.hold.is_some()
+    }
+
+    /// Moves or resizes the window the user has hold of.
+    pub(in super::super) fn follow(&mut self, window: &Window) {
+        let (Some(hold), Some(on_server)) = (&mut self.hold, &self.on_server) else {
+            return;
+        };
+        let Ok(Some(pointer)) = on_server.held_pointer() else {
+            self.hold = None;
+            return;
+        };
+        if pointer == hold.last {
+            return;
+        }
+        hold.last = pointer;
+        let Rect { x, y, width, height } = hold.window_at(pointer);
+        match hold.grip {
+            Grip::Move => window.set_outer_position(PhysicalPosition::new(x, y)),
+            Grip::Resize => {
+                let _ = window.request_inner_size(PhysicalSize::new(width, height));
+            }
+        }
+    }
+
+    pub(in super::super) fn let_go(&mut self) {
+        self.hold = None;
     }
 
     fn activate(&self, window: &Window) {
@@ -197,5 +276,48 @@ impl Desktop {
             self.normal = place(window).or(self.normal);
         }
         Some(!visible)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_in_hand_goes_where_the_pointer_goes() {
+        let window = Rect {
+            x: 100,
+            y: 50,
+            width: 800,
+            height: 600,
+        };
+        let hold = |grip| Hold {
+            grip,
+            from: (500, 400),
+            window,
+            last: (500, 400),
+        };
+        assert_eq!(hold(Grip::Move).window_at((500, 400)), window);
+        let moved = hold(Grip::Move).window_at((380, 410));
+        assert_eq!(
+            moved,
+            Rect {
+                x: -20,
+                y: 60,
+                ..window
+            }
+        );
+        let wider = hold(Grip::Resize).window_at((530, 380));
+        assert_eq!(
+            wider,
+            Rect {
+                width: 830,
+                height: 580,
+                ..window
+            }
+        );
+        let smallest = hold(Grip::Resize).window_at((-900, -900));
+        assert_eq!((smallest.width, smallest.height), (320, 240));
+        assert_eq!((smallest.x, smallest.y), (100, 50));
     }
 }

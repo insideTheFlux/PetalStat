@@ -5,9 +5,17 @@
 //! - `asks_for_frames`: the desktop says when to draw each frame, so nothing else needs to wait for the display.
 //! - [`Desktop`] shows, hides and focuses the one window, and knows when it cannot be seen.
 //! - [`SYSTEM_DRAG`]: the window system moves the overlay with the pointer, and says where to. Otherwise the app moves
-//!   it.
+//!   it. Where the window system only claims to do it, [`Desktop::grab`] takes over, for the resize grip too.
 //! - [`FRAMES_WAKE`]: asking for a frame wakes the event loop, so it may sleep until then.
 //! - [`STARTS_MINIMISED`]: a start in the tray without a tray opens the window minimised, not in full.
+
+/// What the user has hold of the window for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Grip {
+    Move,
+    /// By the bottom right corner.
+    Resize,
+}
 
 #[cfg(target_os = "linux")]
 mod linux;

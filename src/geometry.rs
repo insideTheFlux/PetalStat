@@ -24,7 +24,7 @@ const DEFAULT_SIZE: (f32, f32) = (1280.0, 820.0);
 /// Room left for borders, the title bar and some desktop around the normal window.
 const MARGIN: (i32, i32) = (48, 80);
 /// Smallest sizes the normal window may be given.
-const MIN_NORMAL: (i32, i32) = (320, 240);
+pub const MIN_NORMAL: (i32, i32) = (320, 240);
 /// Smallest overlay side in pixels.
 pub const MIN_OVERLAY: i32 = 160;
 /// File (in the settings directory) holding the normal window's size.

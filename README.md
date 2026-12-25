@@ -141,8 +141,9 @@ like any other. Two things differ for the overlay:
   hl.window_rule(petalstat_overlay)
   ```
 
-- Hyprland ignores it when a program asks to be moved or resized with the mouse. Hold Super and drag with the left
-  button to move the overlay, or with the right button to resize the window.
+- Hyprland ignores it when a program asks to be moved or resized with the mouse, so there PetalStat does it itself. In a
+  tiled window the resize grip has no effect, because Hyprland decides about its size. (In version 0.3.0 neither works:
+  hold Super and drag with the left button to move the overlay, or with the right button to resize the window.)
 
 ### Files it writes
 
