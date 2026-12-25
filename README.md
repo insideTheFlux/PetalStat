@@ -16,7 +16,7 @@ that draws your CPU as a glowing flower. For Windows (Intel, AMD and ARM), Linux
 |---|---|---|
 | **Windows**, Intel or AMD | `petalstat-<version>-windows-x64.zip` | Developed and tested on Windows 11. |
 | **Windows**, ARM | `petalstat-<version>-windows-arm64.zip` | New. The tests pass on an ARM machine, but **nobody has tried its window yet**. |
-| **Linux**, Intel or AMD | `petalstat-<version>-linux-x86_64.tar.gz` | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. The code for AMD and Intel GPUs has only seen made-up readings so far. |
+| **Linux**, Intel or AMD | `petalstat-<version>-linux-x86_64.tar.gz` | New. Tested on Ubuntu 26.04 with GNOME (XWayland and Wayland windows) and on a bare X server, with an NVIDIA card. Also used on Omarchy 4.6.3 in a virtual machine (see "Omarchy and Hyprland" below). The code for AMD and Intel GPUs has only seen made-up readings so far. |
 | **macOS** 12 or newer, Apple silicon and Intel | `petalstat-<version>-macos-universal.zip` | New. Runs on an Intel Mac with macOS 12.7.6. On Apple silicon an automatic test has used the window, the menu bar icon and the overlay (macOS 15), but **nobody has tried it there yet**. |
 
 They are on the [releases page](https://github.com/insideTheFlux/PetalStat/releases), all four from version 0.3.0 on, and
@@ -120,6 +120,29 @@ KDE, Xfce, Cinnamon and Ubuntu's GNOME show the tray icon. A plain GNOME needs t
 KStatusNotifierItem Support" for it. Without a tray, minimising works as for any other window.
 
 It draws with Vulkan, or with OpenGL where there is no Vulkan. (OpenGL works with the Mesa drivers, not with NVIDIA's.)
+
+#### Omarchy and Hyprland
+
+On Omarchy the tray icon is behind the small arrow at the right end of the bar. Hyprland puts the window among its tiles
+like any other. Two things differ for the overlay:
+
+- "Always on top" has no effect, and Omarchy gives the overlay a title bar and a frame. This rule at the end of
+  `~/.config/hypr/hyprland.lua` keeps it bare, above the other windows and on every workspace:
+
+  ```lua
+  local petalstat_overlay = {
+    match = { class = "^petalstat$", title = "^PetalStat Overlay$" },
+    pin = true,
+    border_size = 0,
+  }
+  if hl.plugin.hyprbars then
+    petalstat_overlay["hyprbars:no_bar"] = true
+  end
+  hl.window_rule(petalstat_overlay)
+  ```
+
+- Hyprland ignores it when a program asks to be moved or resized with the mouse. Hold Super and drag with the left
+  button to move the overlay, or with the right button to resize the window.
 
 ### Files it writes
 
